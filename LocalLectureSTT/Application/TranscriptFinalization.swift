@@ -61,6 +61,12 @@ enum TranscriptCanonical {
     static func validate(_ document: TranscriptDocument, sessionID: SessionID,
                          duration: MediaMilliseconds) throws {
         guard document.sessionId == sessionID else { throw TranscriptFailure(code: .sessionMismatch) }
+        if let replacements = document.replacements {
+            guard !replacements.isEmpty, Set(replacements.map(\.runID)).count == replacements.count,
+                  replacements.allSatisfy({ $0.range.map { $0.end <= duration.rawValue } ?? true }) else {
+                throw TranscriptFailure(code: .canonicalConflict)
+            }
+        }
         var ids = Set<TranscriptSegmentID>()
         for (index, segment) in document.segments.enumerated() {
             guard ids.insert(segment.id).inserted else { throw TranscriptFailure(code: .duplicateConflict) }
@@ -80,6 +86,7 @@ enum TranscriptCanonical {
         try validate(replayed, sessionID: sessionID, duration: duration)
         guard let existing else { return replayed }
         try validate(existing, sessionID: sessionID, duration: duration)
+        if existing.replacements != nil { return existing }
         // Canonical JSON owns edits. Journal replay may extend a prefix but
         // never replaces edited text or changes immutable identity/time fields.
         var merged = existing.segments
@@ -125,10 +132,13 @@ enum TranscriptRenderer {
             headerLines.insert("transcriptionPendingRanges: \(recovery.pending)", at: headerLines.count - 2)
             headerLines.insert("transcriptionUnresolvedRanges: \(recovery.unresolved)", at: headerLines.count - 2)
         }
+        if let replacements = document.replacements {
+            headerLines.insert("transcriptReplacements: \(try scalar(replacements))", at: headerLines.count - 2)
+        }
         let header = headerLines.joined(separator: "\n")
         let body = document.segments.map { "[\(timestamp($0.startMs))] \($0.text)" }.joined(separator: "\n")
         let notice = metadata.transcript.recovery.map { $0.pending + $0.unresolved > 0
-            ? "[전사 미완료: 복구 대기 \($0.pending)구간, 미복구 \($0.unresolved)구간]\n" : "" } ?? ""
+            ? "[\(document.replacements == nil ? "전사 미완료" : "녹음 당시 누락 기록 · 재전사 적용 전"): 복구 대기 \($0.pending)구간, 미복구 \($0.unresolved)구간]\n" : "" } ?? ""
         let text = notice + (body.isEmpty ? "" : body + "\n")
         return .init(text: Data(text.utf8), markdown: Data((header + "\n" + text).utf8))
     }

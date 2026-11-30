@@ -13,6 +13,7 @@ struct WhisperDecodeSettings: Codable, Sendable, Equatable {
     let temperature: Double
     let timestamps: Bool
     let promptText: String?
+    var strategy: SpeechDecodingStrategy = .standard
 }
 protocol WhisperIntervalBackend: Sendable {
     func load(_ lease: ModelUseLease) async throws
@@ -29,9 +30,12 @@ protocol WhisperAdapterProfile: Sendable {
     static var identity: EngineIdentity { get }
     static var compute: String { get }
     static var format: String { get }
+    static var supportsBeamSearch: Bool { get }
     static func supportsTurbo(_ descriptor: ModelPackageDescriptor) -> Bool
     static func makeBackend() -> any WhisperIntervalBackend
 }
+
+extension WhisperAdapterProfile { static var supportsBeamSearch: Bool { false } }
 
 protocol BenchmarkIntervalEngine: STTEngine {
     var cleanupDiagnostics: [STTEngineError] { get async }
@@ -101,6 +105,9 @@ actor WhisperIntervalEngine<Profile: WhisperAdapterProfile>: BenchmarkIntervalEn
         }
         guard configuration.engine == Self.identity else { throw STTEngineError(.unsupportedModel) }
         guard configuration.options.computeMode == "default" || configuration.options.computeMode == Self.compute else {
+            throw STTEngineError(.unsupportedCapability)
+        }
+        guard configuration.options.quality.strategy == .standard || Profile.supportsBeamSearch else {
             throw STTEngineError(.unsupportedCapability)
         }
         try Self.checkCancellation()
@@ -181,7 +188,7 @@ actor WhisperIntervalEngine<Profile: WhisperAdapterProfile>: BenchmarkIntervalEn
             let hints = work.request.decodingHints?.promptText
             let settings = WhisperDecodeSettings(language: language, detectLanguage: language == nil,
                 temperature: options.temperature, timestamps: options.timestamps,
-                promptText: hints?.isEmpty == false ? hints : nil)
+                promptText: hints?.isEmpty == false ? hints : nil, strategy: options.quality.strategy)
             let snapshot = try await backend.decode(work.request.audio, settings: settings) { [weak self] value in
                 await self?.publishPartial(value, id: work.id, token: token)
             }

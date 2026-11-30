@@ -107,7 +107,7 @@ struct SpeechWindow: Sendable {
 
     var endFrame: Int64 { startFrame + Int64(audio.frameCount) }
 
-    fileprivate init(samples: [Float], endingAt end: Int64, overlapFrames: Int,
+    init(samples: [Float], endingAt end: Int64, overlapFrames: Int,
                      boundary: SpeechWindowBoundary) throws {
         self.audio = try STTInferenceAudio(format: STTInputFormat(), frameCount: samples.count, samples: samples)
         self.startFrame = end - Int64(samples.count)

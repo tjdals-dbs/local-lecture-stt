@@ -177,7 +177,8 @@ final class NativeWhisperBackend: WhisperIntervalBackend, @unchecked Sendable {
 
     static func parameters(_ settings: WhisperDecodeSettings, control: NativeDecodeControl) throws -> whisper_full_params {
         guard settings.temperature.isFinite, (0...1).contains(settings.temperature) else { throw STTEngineError(.invalidConfiguration) }
-        var p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY)
+        var p = whisper_full_default_params(settings.strategy == .accuracy ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY)
+        p.beam_search.beam_size = 5
         p.n_threads = 4
         p.greedy.best_of = 1
         p.translate = false

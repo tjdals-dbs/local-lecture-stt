@@ -89,6 +89,8 @@ struct RecordingSessionView: View {
                 LabeledContent("기본 STT 모델", value: modelName)
                     .accessibilityIdentifier("recording-model")
             }
+            SpeechQualityFields(vocabulary: $viewModel.vocabulary, strategy: $viewModel.decodingStrategy)
+                .disabled(!viewModel.actions.canEditConfiguration)
             LabeledContent("마이크 권한", value: viewModel.permissionText)
                 .accessibilityIdentifier("microphone-permission-status")
             if let preview = viewModel.microphonePreview {

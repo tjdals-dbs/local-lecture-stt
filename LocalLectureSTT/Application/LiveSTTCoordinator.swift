@@ -335,7 +335,7 @@ actor LiveSTTCoordinator {
             while context.utf8.count > Self.contextUTF8Limit { context.removeFirst() }
             let request = try STTInferenceRequest(session: session, requestID: .init(UUID()), sequence: sequence,
                 mediaStart: window.mediaStart, audio: window.audio,
-                decodingHints: context.isEmpty ? nil : STTDecodingHints(promptText: context))
+                decodingHints: session.model.options.quality.hints(context: context))
             let id = request.context.requestID.rawValue
             inferenceID = id
             let timeout: Task<Void, Never>? = recovery == nil ? nil : Task { [weak self, requestTimeout] in

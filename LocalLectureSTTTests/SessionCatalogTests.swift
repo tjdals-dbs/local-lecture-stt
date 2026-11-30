@@ -1453,7 +1453,7 @@ final class SessionCatalogTests: XCTestCase {
             metadata: metadata, checkpoint: nil, sourcePresent: false, stagingPresent: false, canonicalPresent: false, rootWritable: true)], issues: [])])
         let persistence = RecoveryPersistenceStub()
         let activity = SessionActivityRegistry()
-        let reservation = await activity.reserveRecordingCreation(rootID: rootID)
+        let reservation = try await activity.reserveRecordingCreation(rootID: rootID)
         let promoted = await activity.promoteRecording(reservation, at: location)
         XCTAssertTrue(promoted)
         let coordinator = SessionRecoveryCoordinator(scanner: scanner, persistence: persistence,

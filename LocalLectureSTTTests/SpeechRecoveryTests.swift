@@ -169,6 +169,18 @@ final class SpeechRecoveryTests: XCTestCase {
         let count = await f.engine.requests.count; XCTAssertEqual(count, 4)
     }
 
+    func testT28GapRepairUsesPinnedVocabularyAndAccuracyOptions() async throws {
+        let quality = try SpeechQualityPreferences(strategy: .accuracy, vocabulary: "고유값, eigenvalue")
+        let f = try await RecoveryFixture.make(quality: quality)
+        addTeardownBlock { try await f.catalogStore.close(); f.audio.clean() }
+        let result = await f.finish()
+        XCTAssertNil(result.failure)
+        let requests = await f.engine.requests
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertTrue(requests.allSatisfy { $0.context.session.model.options.quality == quality })
+        XCTAssertTrue(requests.allSatisfy { $0.decodingHints?.promptText == quality.vocabulary })
+    }
+
     func testMissingModelLeavesPendingAndLocksEditingUntilModelRestored() async throws {
         let f = try await RecoveryFixture.make(loadFailure: true); addTeardownBlock { try await f.catalogStore.close(); f.audio.clean() }
         let first = await f.finish()
@@ -559,10 +571,10 @@ private struct RecoveryFixture: Sendable {
         await SessionFinalizationWorker(audio: audio.worker(), transcripts: transcripts, gapRepair: override ?? store)
             .finalize(.init(location: audio.location), control: control, progress: { _ in })
     }
-    static func make(failure: STTErrorCode? = nil, loadFailure: Bool = false,
+    static func make(failure: STTErrorCode? = nil, loadFailure: Bool = false, quality: SpeechQualityPreferences = .standard,
                      gateAt: Int? = nil, gate: T14Gate? = nil, hang: Bool = false, cancelGate: T14Gate? = nil) async throws -> Self {
         let audio = try await FinalizationFixture.make()
-        let model = try STTTestFixture.model()
+        let model = try STTTestFixture.model(options: STTInferenceOptions(quality: quality))
         let session = STTSessionConfiguration(sessionID: audio.location.sessionID, operationID: .init(UUID()), model: model, languageMode: .korean)
         let old = try await audio.repository.readMetadata(at: audio.location)
         let metadata = try SessionMetadataDocument(sessionId: old.sessionId, title: old.title, status: old.status, captureOutcome: old.captureOutcome,

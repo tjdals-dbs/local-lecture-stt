@@ -67,3 +67,14 @@ final class STTEventFeed: @unchecked Sendable {
         lock.withLock { (latest, published, terminals) }
     }
 }
+
+extension RecordingSpeechModel {
+    func withQuality(_ quality: SpeechQualityPreferences) throws -> Self {
+        let old = configuration.options
+        let options = try STTInferenceOptions(partialResults: old.partialResults, timestamps: old.timestamps,
+            temperature: old.temperature, computeMode: old.computeMode, quality: quality)
+        return .init(engine: engine, configuration: .init(engine: configuration.engine, model: configuration.model, options: options),
+            settings: .init(weightSHA256: settings.weightSHA256, quantization: settings.quantization,
+                            inference: options, decodingStrategy: quality.strategy.provenance))
+    }
+}

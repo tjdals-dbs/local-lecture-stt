@@ -70,7 +70,7 @@ struct TranscriptReconciler: TranscriptReconciling {
     }
 
     // RFC 9562 UUIDv5: namespace = session UUID, name = UTF-8 decimal display sequence.
-    private static func id(session: SessionID, sequence: Int64) -> TranscriptSegmentID {
+    static func id(session: SessionID, sequence: Int64) -> TranscriptSegmentID {
         var name = withUnsafeBytes(of: session.rawValue.uuid) { Data($0) }
         name.append(contentsOf: String(sequence).utf8)
         var bytes = Array(Insecure.SHA1.hash(data: name).prefix(16))

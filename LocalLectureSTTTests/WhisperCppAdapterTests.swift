@@ -29,6 +29,16 @@ final class WhisperCppAdapterTests: XCTestCase {
         XCTAssertThrowsError(try NativeWhisperBackend.parameters(settings(temperature: .nan), control: control))
     }
 
+    func testAccuracyPresetUsesNativeBeamFive() throws {
+        var settings = settings("고유값, eigenvalue")
+        settings.strategy = .accuracy
+        let parameters = try NativeWhisperBackend.parameters(settings, control: NativeDecodeControl())
+        XCTAssertEqual(parameters.strategy, WHISPER_SAMPLING_BEAM_SEARCH)
+        XCTAssertEqual(parameters.beam_search.beam_size, 5)
+        XCTAssertEqual(parameters.temperature, 0)
+        XCTAssertEqual(parameters.temperature_inc, 0)
+    }
+
     func testCheckedDetectorStatusAndSupportedNativeIDs() throws {
         for name in ["en", "ko"] {
             XCTAssertEqual(try NativeWhisperBackend.detectedLanguage(status: 0, id: whisper_lang_id(name)), name)

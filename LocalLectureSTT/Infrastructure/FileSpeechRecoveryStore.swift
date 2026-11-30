@@ -306,7 +306,8 @@ private final class SpeechRepairTransaction: @unchecked Sendable {
                         let pcm = try await readAudio(files, audio, entry.range, control)
                         try check()
                         let request = try STTInferenceRequest(session: session, requestID: .init(UUID()), sequence: sequence,
-                            mediaStart: .init(entry.range.start), audio: .init(format: STTInputFormat(), frameCount: pcm.count, samples: pcm))
+                            mediaStart: .init(entry.range.start), audio: .init(format: STTInputFormat(), frameCount: pcm.count, samples: pcm),
+                            decodingHints: session.model.options.quality.hints())
                         sequence += 1
                         let final = try await infer(engine, request: request, timeout: timeout, waitForTimeout: waitForTimeout)
                         if let language = final.detectedLanguage {

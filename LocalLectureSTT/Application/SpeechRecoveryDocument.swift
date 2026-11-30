@@ -98,6 +98,12 @@ struct SpeechRecoveryDocument: Codable, Sendable, Equatable {
     func canonical(existing: TranscriptDocument?, journal: [TranscriptSegment], duration: MediaMilliseconds) throws -> TranscriptDocument {
         try validate(sessionID: session.sessionID)
         guard captureEnded else { throw TranscriptFailure(code: .notFinalized) }
+        if let existing, existing.replacements != nil {
+            try TranscriptCanonical.validate(existing, sessionID: session.sessionID, duration: duration)
+            try TranscriptCanonical.validate(TranscriptDocument(sessionId: session.sessionID, segments: journal),
+                                             sessionID: session.sessionID, duration: duration)
+            return existing
+        }
         let all = entries.filter { $0.state == .complete || $0.state == .prepared }
             .sorted { $0.range.start == $1.range.start ? $0.range.end < $1.range.end : $0.range.start < $1.range.start }
             .flatMap(\.segments)

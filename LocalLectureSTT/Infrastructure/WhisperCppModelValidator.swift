@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 
 enum WhisperCppProfile: WhisperAdapterProfile {
+    static let supportsBeamSearch = true
     static let identity = try! EngineIdentity(id: EngineID("whisper.cpp"), version: "d1be6fde11ac6e0407606b4e42fe72d34add8037")
     static let compute = "Metal preferred+Accelerate;threads=4;flash=true"
     static let format = "whisper.cpp-ggml-v1"

@@ -100,13 +100,15 @@ struct RecordingStartConfiguration: Sendable, Equatable {
     let languageMode: LanguageMode
     let timeZone: TimeZone
     let modelDescriptor: ModelPackageDescriptor?
+    let quality: SpeechQualityPreferences
 
     init(title: String, languageMode: LanguageMode = .korean, timeZone: TimeZone,
-         modelDescriptor: ModelPackageDescriptor? = nil) {
+         modelDescriptor: ModelPackageDescriptor? = nil, quality: SpeechQualityPreferences = .standard) {
         self.title = title
         self.languageMode = languageMode
         self.timeZone = timeZone
         self.modelDescriptor = modelDescriptor
+        self.quality = quality
     }
 }
 
@@ -678,7 +680,8 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
             case let .failed(code): throw RecordingSessionFailure.storageRoot(code)
             }
             try ensureStartMayContinue(token)
-            reservation = await activity?.reserveRecordingCreation(rootID: availableRoot.id)
+            do { reservation = try await activity?.reserveRecordingCreation(rootID: availableRoot.id) }
+            catch SessionDetailFailure.busy { throw RecordingSessionFailure.busy }
 
             var permissionStatus = await permission.authorizationStatus()
             try ensureStartMayContinue(token)
@@ -702,8 +705,9 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
                         guard let makeSpeechModel else { throw STTEngineError(.unsupportedModel) }
                         model = try makeSpeechModel()
                     }
-                    speechModel = model
-                    let load = Task { try await model.engine.load(model.configuration) }
+                    let configured = try model.withQuality(configuration.quality)
+                    speechModel = configured
+                    let load = Task { try await configured.engine.load(configured.configuration) }
                     modelLoad = load
                     defer { modelLoad = nil }
                     try await load.value

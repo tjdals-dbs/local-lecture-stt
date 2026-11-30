@@ -113,7 +113,8 @@ final class TranscriptFinalizationTests: XCTestCase {
     }
 
     func testEveryWriteBoundaryRetriesWithoutLosingCanonicalOrRecovery() async throws {
-        for point in TranscriptWritePoint.allCases {
+        // Backup boundaries are exercised by the T28 apply failure matrix.
+        for point in TranscriptWritePoint.allCases where point != .beforeBackup && point != .afterBackup {
             let f = try await fixture(); defer { f.audio.clean() }
             let value = try segment(0); try await journal(value, f.audio)
             let source = try Data(contentsOf: f.audio.url(FinalizationFileAccess.source))

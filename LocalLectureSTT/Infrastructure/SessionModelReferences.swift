@@ -29,14 +29,27 @@ struct SessionModelReferenceChecker: ModelReferenceChecking {
                 let directory = try root.child(name)
                 let metadata = try JSONDecoder().decode(SessionMetadataDocument.self, from: directory.readMetadata("metadata.json"))
                 guard folder.matches(metadata.sessionId) else { throw ModelRepositoryCode.identityChanged }
+                var matching: [Bool] = []
                 if let model = metadata.model {
                     guard let engine = metadata.engine else { throw ModelRepositoryCode.invalidDescriptor }
                     if engine.id == descriptor.engine.id, model.id == descriptor.model.id, model.revision == descriptor.model.revision {
                         // Even conflicting provenance is a reference requiring warning, never a false nonreference.
-                        sessions.append(.init(rootID: rootID, sessionID: metadata.sessionId,
-                                              checksumMatches: model.checksum == descriptor.model.checksum && engine.version == descriptor.engine.version))
+                        matching.append(model.checksum == descriptor.model.checksum && engine.version == descriptor.engine.version)
                     }
                 }
+                let location = SessionLocation(rootID: rootID, sessionID: metadata.sessionId, folderName: folder)
+                let files = try FinalizationFileAccess(root: url, location: location, allowMissingRecovery: true)
+                for name in try directory.names() where name.hasPrefix("retranscript-") && name.hasSuffix(".json") {
+                    do {
+                        let run = try files.readJSON(RetranscriptionRun.self, name)
+                        try run.validate(at: location, name: name)
+                        let model = run.session.model.model, engine = run.session.model.engine
+                        if engine.id == descriptor.engine.id, model.id == descriptor.model.id, model.revision == descriptor.model.revision {
+                            matching.append(model.checksum == descriptor.model.checksum && engine.version == descriptor.engine.version)
+                        }
+                    } catch { warnings.append("Unreadable retranscription: \(rootID.rawValue.uuidString)/\(location.sessionID.rawValue.uuidString)/\(name)") }
+                }
+                if !matching.isEmpty { sessions.append(.init(rootID: rootID, sessionID: metadata.sessionId, checksumMatches: matching.allSatisfy { $0 })) }
             } catch { warnings.append("Unreadable session: \(rootID.rawValue.uuidString)/\(name)") }
         }
         try root.check()

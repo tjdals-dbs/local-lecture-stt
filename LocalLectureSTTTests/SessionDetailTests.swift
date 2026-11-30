@@ -77,7 +77,7 @@ final class SessionDetailTests: XCTestCase {
     func testActivityAdmissionProtectsEditsTrashAndRecoveryIncludingCreationReservation() async throws {
         let f = try await DetailFixture.make()
         addTeardownBlock { try await f.database.close(); f.audio.clean() }
-        let creation = await f.activity.reserveRecordingCreation(rootID: f.audio.location.rootID)
+        let creation = try await f.activity.reserveRecordingCreation(rootID: f.audio.location.rootID)
         do { _ = try await f.store.trash(f.audio.location); XCTFail() }
         catch { XCTAssertEqual(error as? SessionDetailFailure, .busy) }
         await f.activity.release(creation)

@@ -24,6 +24,9 @@ struct RecordingSessionViewActions: Sendable, Equatable {
 
 @MainActor
 final class RecordingSessionViewModel: ObservableObject {
+    @Published var vocabulary = ""
+    @Published var decodingStrategy: SpeechDecodingStrategy = .standard
+    var quality: SpeechQualityPreferences? { try? .init(strategy: decodingStrategy, vocabulary: vocabulary) }
     @Published var title = ""
     @Published var languageMode: LanguageMode = .korean
     @Published private(set) var snapshot: RecordingSessionSnapshot = .idle() {
@@ -147,7 +150,7 @@ final class RecordingSessionViewModel: ObservableObject {
                 title: title,
                 languageMode: languageMode,
                 timeZone: timeZone(),
-                modelDescriptor: descriptor
+                modelDescriptor: descriptor, quality: quality ?? .standard
             ))
         } catch {
             snapshot = await coordinator.currentSnapshot()
@@ -232,7 +235,7 @@ final class RecordingSessionViewModel: ObservableObject {
     var actions: RecordingSessionViewActions {
         RecordingSessionViewActions(
             canEditConfiguration: !startInFlight && snapshot.canStart,
-            canStart: !startInFlight && snapshot.canStart && (models?.readyToRecord ?? true),
+            canStart: !startInFlight && snapshot.canStart && (models?.readyToRecord ?? true) && quality != nil,
             canStop: snapshot.canStop,
             canReset: snapshot.canReset,
             canPause: snapshot.canPause,

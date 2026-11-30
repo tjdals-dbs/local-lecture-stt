@@ -240,6 +240,22 @@ final class LiveSTTCoordinatorTests: XCTestCase {
         f.finish()
     }
 
+    func testT28VocabularyIsIncludedBeforeAnyFinalAndRetainedWithContext() async throws {
+        let quality = try SpeechQualityPreferences(strategy: .accuracy, vocabulary: "고유값, eigenvalue")
+        let f = try T19Fixture(quality: quality)
+        await f.start(); try f.send(400); f.pause()
+        let first = try await f.engine.request(0)
+        XCTAssertEqual(first.decodingHints?.promptText, quality.vocabulary)
+        XCTAssertEqual(first.context.session.model.options.quality, quality)
+        try await f.engine.respond(0, .final, "첫 확정")
+        _ = try await f.observed.wait { $0.finals.count == 1 }
+        try f.send(400); f.finish()
+        let second = try await f.engine.request(1)
+        XCTAssertEqual(second.decodingHints?.promptText, "고유값, eigenvalue\n첫 확정")
+        try await f.engine.respond(1, .final, "다음 확정")
+        await f.coordinator.waitUntilSettled()
+    }
+
     func testOnlyLastConfirmedSegmentIsBoundedContext() async throws {
         let f = try T19Fixture()
         await f.start()
@@ -459,13 +475,13 @@ private final class T19Fixture: @unchecked Sendable {
         epoch += 1
         if marker { continuation.yield(.pause(.init(epoch: epoch, recordingChunkCount: sequence, mediaMilliseconds: UInt64(frame / 16)))) }
     }
-    init(capacity: Int = 4, mode: LanguageMode = .korean, journalFailure: Bool = false,
+    init(capacity: Int = 4, mode: LanguageMode = .korean, quality: SpeechQualityPreferences = .standard, journalFailure: Bool = false,
          journalGate: T14Gate? = nil, cancelGate: T14Gate? = nil,
          startGate: T14Gate? = nil, startFailure: STTErrorCode? = nil,
          converter: any SpeechPCMConverting = T19Passthrough(),
          recovery: (any SpeechRecoveryRecording)? = nil, timeout: Duration = .seconds(60),
          publish: @escaping @Sendable (LiveSTTSnapshot) async -> Void = { _ in }) throws {
-        session = try STTTestFixture.session(mode: mode)
+        session = try STTTestFixture.session(model: STTTestFixture.model(options: STTInferenceOptions(quality: quality)), mode: mode)
         engine = try T19ControlledEngine(cancelGate: cancelGate, startGate: startGate, startFailure: startFailure)
         repository = T19Repository(failure: journalFailure, gate: journalGate)
         let location = SessionLocation(rootID: StorageRootID(), sessionID: session.sessionID,

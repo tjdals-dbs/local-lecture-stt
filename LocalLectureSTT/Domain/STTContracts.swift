@@ -79,15 +79,17 @@ struct STTInferenceOptions: Codable, Sendable, Equatable {
     let timestamps: Bool
     let temperature: Double
     let computeMode: String
+    let quality: SpeechQualityPreferences
 
     init(partialResults: Bool = true, timestamps: Bool = true, temperature: Double = 0,
-         computeMode: String = "default") throws {
+         computeMode: String = "default", quality: SpeechQualityPreferences = .standard) throws {
         guard temperature.isFinite, (0...1).contains(temperature), !computeMode.isEmpty,
               computeMode.utf8.count <= 128 else { throw STTEngineError(.invalidConfiguration) }
         self.partialResults = partialResults
         self.timestamps = timestamps
         self.temperature = temperature
         self.computeMode = computeMode
+        self.quality = quality
     }
 
     init(from decoder: Decoder) throws {
@@ -95,7 +97,8 @@ struct STTInferenceOptions: Codable, Sendable, Equatable {
         try self.init(partialResults: c.decode(Bool.self, forKey: .partialResults),
                       timestamps: c.decode(Bool.self, forKey: .timestamps),
                       temperature: c.decode(Double.self, forKey: .temperature),
-                      computeMode: c.decode(String.self, forKey: .computeMode))
+                      computeMode: c.decode(String.self, forKey: .computeMode),
+                      quality: c.decodeIfPresent(SpeechQualityPreferences.self, forKey: .quality) ?? .standard)
     }
 }
 

@@ -100,7 +100,9 @@ struct LocalLectureSTTApp: App {
         let coordinator = CatalogStartupCoordinator(catalog: catalog, recovery: recovery, diagnostics: diagnostics)
         let detail = SessionDetailViewModel(store: FileSessionDetailStore(roots: roots, transcripts: transcripts,
             catalog: catalog, activity: activity), player: SessionAudioPlayer(roots: roots, activity: activity),
-            authority: authority, changed: { await coordinator.refreshItems() }, diagnostics: diagnostics)
+            authority: authority, changed: { await coordinator.refreshItems() }, diagnostics: diagnostics,
+            models: modelManagement, retranscriber: FileRetranscriptionService(roots: roots, activity: activity, transcripts: transcripts),
+            makeModel: { try ProductionSpeechModel.make(repository: models, descriptor: $0) })
         _sessionDetail = StateObject(wrappedValue: detail)
         let lifetime = RecordingFinalizationCoordinator(recording: recordingCoordinator, finalization: finalization,
                                                         startupRecovery: recovery, activity: activity, authority: authority)

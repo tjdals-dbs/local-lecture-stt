@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 
 @MainActor
 final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking {
@@ -10,6 +11,78 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     @Published private(set) var message: String?
     @Published private(set) var editingSegment: TranscriptSegment?
     @Published private(set) var editingTitle = false
+    @Published var vocabulary = ""
+    @Published var decodingStrategy: SpeechDecodingStrategy = .accuracy
+    @Published var retranscriptionLanguage: LanguageMode = .korean
+    @Published var selectedRunID: UUID? { didSet { if selectedRunID != nil { selectedBackupID = nil } } }
+    @Published var selectedBackupID: UUID? { didSet { if selectedBackupID != nil { selectedRunID = nil } } }
+    @Published private(set) var backups: [TranscriptBackup] = []
+    @Published var partialRetranscription = false
+    // Editing either time field switches from explicit row selection to time
+    // selection. Checked endpoint rows must not silently constrain later input.
+    @Published var rangeStart = "0" { didSet { selectedSegments = [] } }
+    @Published var rangeEnd = "0" { didSet { selectedSegments = [] } }
+    @Published private(set) var selectedSegments = Set<TranscriptSegmentID>()
+    @Published private(set) var runs: [RetranscriptionRun] = []
+    @Published private(set) var retranscribing = false
+    @Published private(set) var currentRun: RetranscriptionRun?
+    @Published private(set) var unreadableRuns: [String] = []
+    let models: ModelManagementViewModel?
+    private let retranscriber: (any Retranscribing)?
+    private let makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)?
+    private var modelObservation: AnyCancellable?
+    var selectedRun: RetranscriptionRun? { runs.first { $0.id == selectedRunID } }
+    var selectedBackup: TranscriptBackup? { backups.first { $0.id == selectedBackupID } }
+    var displayedSegments: [TranscriptSegment] { selectedBackup?.document.segments ?? selectedRun?.segments ?? document?.transcript?.segments ?? [] }
+    var requestedSelection: RetranscriptionSelection? {
+        guard let transcript = document?.transcript, let duration = document?.metadata?.activeDurationMs.rawValue,
+              let start = Self.parseTime(rangeStart), let end = Self.parseTime(rangeEnd),
+              let range = try? SpeechRecoveryRange(start, end) else { return nil }
+        return try? .resolve(range, in: transcript, duration: duration,
+                             explicitlySelectedSegmentIDs: transcript.segments.filter { selectedSegments.contains($0.id) }.map(\.id))
+    }
+    static func parseTime(_ text: String) -> Int64? {
+        let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count) else { return nil }
+        var seconds: Double = 0
+        for (i, part) in parts.enumerated() {
+            guard let value = Double(part), value.isFinite, value >= 0,
+                  i == parts.count - 1 || value.rounded(.down) == value,
+                  i == 0 || value < 60 else { return nil }
+            seconds = seconds * 60 + value
+        }
+        guard seconds.isFinite, seconds < Double(Int64.max / 1000) else { return nil }
+        return Int64((seconds * 1000).rounded())
+    }
+    static func rangeLabel(_ range: SpeechRecoveryRange) -> String {
+        String(format: "%.3f–%.3f초", Double(range.start) / 1000, Double(range.end) / 1000)
+    }
+    func toggleSegment(_ segment: TranscriptSegment) {
+        guard canEdit else { return }
+        guard document?.transcript?.segments.contains(segment) == true else { return }
+        var ids = selectedSegments
+        if !ids.insert(segment.id).inserted { ids.remove(segment.id) }
+        selectedSegments = ids
+        let selected = document?.transcript?.segments.filter { ids.contains($0.id) } ?? []
+        guard let start = selected.map(\.startMs.rawValue).min(), let end = selected.map(\.endMs.rawValue).max(),
+              let duration = document?.metadata?.activeDurationMs.rawValue else { return }
+        partialRetranscription = true
+        rangeStart = String(Double(min(start, max(0, duration - 1))) / 1000)
+        rangeEnd = String(Double(min(duration, max(start + 1, end))) / 1000)
+        selectedSegments = ids
+    }
+    var canApply: Bool {
+        !busy && !quiescing && !hasDraft && document?.editable == true && selectedRun?.state == .complete &&
+        selectedRun?.baseTranscriptSHA256 != nil && selectedRun.map { value in
+            document?.transcript?.replacements?.contains { $0.runID == value.id } != true
+        } == true
+    }
+    var canRetranscribe: Bool {
+        !busy && !quiescing && !hasDraft && document?.editable == true && document?.availableFiles.contains(.audio) == true &&
+        models?.readyToRecord == true && retranscriber != nil && makeModel != nil &&
+        (try? SpeechQualityPreferences(strategy: decodingStrategy, vocabulary: vocabulary)) != nil &&
+        (!partialRetranscription || requestedSelection != nil)
+    }
     @Published var draft = ""
     @Published var deletion: SessionLocation?
     private let store: any SessionDetailStoring
@@ -26,9 +99,13 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
 
     init(store: any SessionDetailStoring, player: any SessionPlaybackControlling,
          authority: LifecycleWorkAuthority? = nil, changed: @escaping @MainActor () async -> Void = {},
-         diagnostics: any DiagnosticRecording = NoopDiagnosticRecorder()) {
+         diagnostics: any DiagnosticRecording = NoopDiagnosticRecorder(),
+         models: ModelManagementViewModel? = nil, retranscriber: (any Retranscribing)? = nil,
+         makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)? = nil) {
         self.store = store; self.player = player; self.authority = authority; self.changed = changed
         self.diagnostics = diagnostics
+        self.models = models; self.retranscriber = retranscriber; self.makeModel = makeModel
+        modelObservation = models?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
     static var preview: SessionDetailViewModel {
         .init(store: UnavailableSessionDetailStore(), player: UnavailableSessionPlayback())
@@ -37,7 +114,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         item.map { .init(rootID: $0.rootID, sessionID: $0.sessionID, folderName: $0.folderName) }
     }
     var hasDraft: Bool { editingSegment != nil || editingTitle }
-    var canEdit: Bool { document?.editable == true && !busy && !quiescing && !hasDraft }
+    var canEdit: Bool { document?.editable == true && !busy && !quiescing && !hasDraft && selectedRunID == nil && selectedBackupID == nil }
     func startObserving() {
         guard playbackObservation == nil else { return }
         playbackObservation = Task { [weak self, player] in
@@ -64,6 +141,12 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             self.playback = .init(); self.item = item; self.document = nil; self.deletion = nil
             guard let location = self.location else { return }
             self.document = try await self.store.load(location)
+            self.selectedRunID = nil; self.selectedBackupID = nil; self.currentRun = nil; self.runs = []; self.unreadableRuns = []; self.backups = []
+            self.partialRetranscription = false; self.selectedSegments = []; self.rangeStart = "0"
+            self.rangeEnd = String(Double(self.document?.metadata?.activeDurationMs.rawValue ?? 0) / 1000)
+            self.vocabulary = self.document?.metadata?.modelSettings?.inference.quality.vocabulary ?? ""
+            self.retranscriptionLanguage = self.document?.metadata?.languageMode ?? .korean
+            try await self.readRuns(location)
             for value in self.document?.issues ?? [] {
                 self.diagnostics.issue(UserIssues.artifact(value), source: .sessionDetail, sessionID: location.sessionID)
             }
@@ -142,7 +225,9 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     }
     func stopPlayback() async {
         await operation?.value
-        await perform { await self.player.close(); self.playback = .init() }
+        // onDisappear also uses this path. Closing playback is not an
+        // acknowledgement or recovery of a failed transcription/publication.
+        await perform(preservingAttention: true) { await self.player.close(); self.playback = .init() }
     }
     func reveal(_ file: SessionDetailFile) async {
         guard let location else { return }
@@ -163,16 +248,88 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             await self.changed()
         }
     }
-    private func perform(duringQuiesce: Bool = false, _ body: @escaping @MainActor () async throws -> Void) async {
+    private func readRuns(_ location: SessionLocation) async throws {
+        guard let retranscriber else { return }
+        let history = try await retranscriber.history(at: location)
+        runs = history.runs; unreadableRuns = history.unreadable; backups = history.backups
+    }
+    func startRetranscription() async {
+        guard canRetranscribe, let location, let descriptor = models?.selectedDescriptor,
+              let retranscriber, let makeModel else { return }
+        let vocabulary = vocabulary, strategy = decodingStrategy, language = retranscriptionLanguage
+        let selection = partialRetranscription ? requestedSelection : nil
+        currentRun = nil
+        // Publish the optional-work kind before perform enqueues its task. A
+        // quiesce arriving before that task starts must still cancel it.
+        retranscribing = true
+        defer { retranscribing = false }
+        await perform {
+            await self.player.close(); self.playback = .init()
+            try Task.checkCancellation()
+            let model = try makeModel(descriptor).withQuality(.init(strategy: strategy, vocabulary: vocabulary))
+            let result = try await retranscriber.run(at: location, model: model, language: language, selection: selection) { [weak self] value in
+                await self?.showProgress(value)
+            }
+            try await self.readRuns(location)
+            self.document = try await self.store.load(location)
+            self.selectedBackupID = nil
+            self.selectedRunID = result.state == .complete && selection == nil ? nil : result.id
+            self.selectedSegments = []
+            self.attention = result.state == .failed
+            self.message = result.state == .complete ? (selection == nil ? "전체 재전사를 현재 원문에 적용했습니다. 이전 원문과 수정 내용은 보관했습니다." : "부분 재전사를 저장했습니다. 결과를 확인한 뒤 원문 적용 여부를 선택하세요.") :
+                "재전사를 \(result.state == .cancelled ? "취소했습니다" : "마치지 못했습니다"). 처리된 결과와 원문은 보존했습니다. (\(result.failure ?? "interrupted"))"
+            await self.changed()
+        }
+    }
+    func applyRetranscription() async {
+        guard canApply, let run = selectedRun, let location, let retranscriber else { return }
+        await perform {
+            await self.player.close(); self.playback = .init()
+            try await retranscriber.apply(run, at: location)
+            self.document = try await self.store.load(location)
+            try await self.readRuns(location)
+            self.selectedRunID = nil; self.selectedBackupID = nil; self.selectedSegments = []
+            self.message = "재전사를 원문에 적용했습니다. 이전 원문은 보관했으며, 연필 버튼으로 계속 수정할 수 있습니다."
+            await self.changed()
+        }
+    }
+    private func showProgress(_ value: RetranscriptionRun) { currentRun = value }
+    func cancelRetranscription() { if retranscribing { operation?.cancel() } }
+    func revealRetranscription() async {
+        guard let run = selectedRun, let location, let retranscriber else { return }
+        await perform { try await retranscriber.reveal(run, at: location) }
+    }
+    private func perform(duringQuiesce: Bool = false, preservingAttention: Bool = false,
+                         _ body: @escaping @MainActor () async throws -> Void) async {
         guard !busy, !quiescing || duringQuiesce else { return }
-        busy = true; message = nil; attention = false; publishWork()
+        busy = true
+        if !preservingAttention { message = nil; attention = false }
+        publishWork()
         let task = Task { @MainActor in
             do { try await body() }
+            catch where self.retranscribing && (error is CancellationError || (error as? STTEngineError)?.code == .cancelled || (error as? AudioFinalizationCode) == .cancelled) {
+                self.message = "재전사를 취소했습니다. 원문과 이미 저장된 결과는 유지됩니다."
+                self.attention = false
+            }
             catch {
                 let invalidation = self.authority?.admit()
                 self.attention = true
                 let issue = UserIssues.error(error)
                 self.message = issue.message + " (\(SessionDetailDiagnostics.code(error)))"
+                if (error as? TranscriptFailure)?.code == .editConflict, self.retranscribing || self.selectedRunID != nil {
+                    self.message = "재전사 이후 원문 또는 오디오가 변경되어 적용하지 않았습니다. 현재 내용을 확인하고 다시 재전사하세요. (editConflict)"
+                }
+                if self.retranscribing, let location = self.location {
+                    self.document = try? await self.store.load(location)
+                    try? await self.readRuns(location)
+                    if let current = self.currentRun, current.state == .complete {
+                        let applied = self.document?.transcript?.replacements?.contains { $0.runID == current.id } == true
+                        self.selectedRunID = applied ? nil : current.id
+                        if applied {
+                            self.message = "원문 적용과 이전 원문 보관은 완료했지만 후속 문서 저장에 실패했습니다. ‘문서 다시 생성’으로 재시도하세요. (\(SessionDetailDiagnostics.code(error)))"
+                        }
+                    }
+                }
                 self.diagnostics.issue(issue, source: .sessionDetail, sessionID: self.item?.sessionID)
                 if let invalidation { self.authority?.release(invalidation) }
             }
@@ -184,6 +341,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     func quiesce() async {
         guard currentWork().active else { return }
         quiescing = true; publishWork()
+        cancelRetranscription()
         await operation?.value
         if hasDraft { await save(duringQuiesce: true) }
         await player.close(); playback = .init()

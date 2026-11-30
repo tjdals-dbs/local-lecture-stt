@@ -200,16 +200,30 @@ struct TranscriptSegment: Codable, Sendable, Equatable {
     }
 }
 
+/// Applied versions are part of the canonical commit, so journal replay cannot
+/// silently restore the pre-retranscription text after a crash.
+struct TranscriptReplacement: Codable, Sendable, Equatable {
+    let runID: UUID
+    let range: SpeechRecoveryRange?
+    let model: STTModelConfiguration
+    let languageMode: LanguageMode
+    let appliedAt: Date
+    var backupName: String { "transcript-before-\(runID.uuidString.lowercased()).json" }
+}
+
 struct TranscriptDocument: Codable, Sendable, Equatable {
     let schemaVersion: SchemaVersion
     let sessionId: SessionID
     let segments: [TranscriptSegment]
+    let replacements: [TranscriptReplacement]?
 
-    init(schemaVersion: SchemaVersion = .current, sessionId: SessionID, segments: [TranscriptSegment]) throws {
+    init(schemaVersion: SchemaVersion = .current, sessionId: SessionID, segments: [TranscriptSegment],
+         replacements: [TranscriptReplacement]? = nil) throws {
         try SchemaVersionPolicy.validate(schemaVersion)
         self.schemaVersion = schemaVersion
         self.sessionId = sessionId
         self.segments = segments
+        self.replacements = replacements
     }
 
     init(from decoder: Decoder) throws {
@@ -217,7 +231,8 @@ struct TranscriptDocument: Codable, Sendable, Equatable {
         try self.init(
             schemaVersion: container.decode(SchemaVersion.self, forKey: .schemaVersion),
             sessionId: container.decode(SessionID.self, forKey: .sessionId),
-            segments: container.decode([TranscriptSegment].self, forKey: .segments)
+            segments: container.decode([TranscriptSegment].self, forKey: .segments),
+            replacements: container.decodeIfPresent([TranscriptReplacement].self, forKey: .replacements)
         )
     }
 }

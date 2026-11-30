@@ -366,11 +366,12 @@ struct SessionActivityReservation: Sendable, Equatable {
 }
 
 actor SessionActivityRegistry {
-    private enum Owner { case recordingCreation, recordingOrFinalization, recovery, userOperation }
+    private enum Owner { case recordingCreation, recordingOrFinalization, recovery, userOperation, retranscription }
     private struct Entry { let rootID: StorageRootID; var locationKey: String?; let owner: Owner }
     private var entries: [UUID: Entry] = [:]
 
-    func reserveRecordingCreation(rootID: StorageRootID) -> SessionActivityReservation {
+    func reserveRecordingCreation(rootID: StorageRootID) throws -> SessionActivityReservation {
+        guard !entries.values.contains(where: { $0.owner == .retranscription }) else { throw SessionDetailFailure.busy }
         let reservation = SessionActivityReservation(id: UUID(), rootID: rootID)
         entries[reservation.id] = .init(rootID: rootID, locationKey: nil, owner: .recordingCreation)
         return reservation
@@ -402,8 +403,14 @@ actor SessionActivityRegistry {
         }
     }
 
+    func claimRetranscription(at location: SessionLocation) -> SessionActivityReservation? {
+        guard entries.isEmpty else { return nil }
+        return claim(at: location, owner: .retranscription)
+    }
+
     func claimRecovery(at location: SessionLocation) -> SessionActivityReservation? {
-        claim(at: location, owner: .recovery)
+        guard !entries.values.contains(where: { $0.owner == .retranscription }) else { return nil }
+        return claim(at: location, owner: .recovery)
     }
 
     func claimUserOperation(at location: SessionLocation) -> SessionActivityReservation? {

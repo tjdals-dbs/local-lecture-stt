@@ -215,14 +215,15 @@ final class RecordingSessionCoordinatorTests: XCTestCase {
         let fixture = CoordinatorFixture()
         let store = try T14Fixture()
         let descriptor = try BundledModelCatalogLoader().load().entries[0]
-        let product = try ProductionSpeechModel.make(repository: store.repository, descriptor: descriptor)
+        let preferences = try SpeechQualityPreferences(strategy: .accuracy, vocabulary: "고유값, eigenvalue")
+        let product = try ProductionSpeechModel.make(repository: store.repository, descriptor: descriptor).withQuality(preferences)
         let fake = try FakeSTTEngine(engine: product.configuration.engine, capabilities: product.engine.capabilities)
         let coordinator = fixture.makeCoordinator(makeSpeechModel: { throw STTEngineError(.unsupportedModel) },
             makeSelectedSpeechModel: { selected in
                 guard selected == descriptor else { throw STTEngineError(.unsupportedModel) }
                 return RecordingSpeechModel(engine: fake, configuration: product.configuration, settings: product.settings)
             })
-        let started = try await coordinator.start(.init(title: "", languageMode: .automatic, timeZone: .gmt, modelDescriptor: descriptor))
+        let started = try await coordinator.start(.init(title: "", languageMode: .automatic, timeZone: .gmt, modelDescriptor: descriptor, quality: preferences))
         XCTAssertEqual(started.phase, .recording)
         XCTAssertFalse(started.title?.isEmpty ?? true)
         _ = await coordinator.stop()

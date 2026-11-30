@@ -4,6 +4,7 @@ import Foundation
 enum TranscriptWritePoint: String, Sendable, CaseIterable {
     case opened, beforeCanonical, afterCanonical, beforeText, afterText, beforeMarkdown, afterMarkdown
     case beforeMetadata, afterMetadata, beforeCatalog, afterCatalog, beforeCheckpoint, afterCheckpoint
+    case beforeBackup, afterBackup
 }
 
 actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, RemainingFinalizationVerifying {
@@ -115,7 +116,65 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
                 throw TranscriptFailure(code: .editConflict)
             }
             segments[index].text = text
-            return try TranscriptDocument(sessionId: document.sessionId, segments: segments)
+            return try TranscriptDocument(sessionId: document.sessionId, segments: segments, replacements: document.replacements)
+        }
+    }
+
+    /// Caller holds session activity ownership. Backup fsync precedes the one
+    /// atomic canonical commit; a later export failure is repaired from JSON.
+    func applyRetranscription(_ id: UUID, at location: SessionLocation) async throws -> TranscriptDocument {
+        try await transaction(at: location, control: .init()) { run in
+            guard run.checkpoint.completedSteps.contains(.metadataCompleted),
+                  [.completed, .interrupted].contains(run.metadata.status),
+                  try run.speechRecovery()?.summary.requiresWork != true,
+                  let original = try run.canonical() else { throw TranscriptFailure(code: .notFinalized) }
+            let name = "retranscript-\(id.uuidString.lowercased()).json"
+            try run.observe(name)
+            let version = try run.files.readJSON(RetranscriptionRun.self, name)
+            try version.validate(at: location, name: name)
+            guard version.state == .complete, version.durationMs == run.metadata.activeDurationMs.rawValue,
+                  let expected = version.baseTranscriptSHA256,
+                  try run.files.fingerprint("audio.m4a").sha256 == version.sourceSHA256 else {
+                throw TranscriptFailure(code: .editConflict)
+            }
+            try TranscriptCanonical.validate(original, sessionID: location.sessionID, duration: run.metadata.activeDurationMs)
+            let backup = "transcript-before-\(id.uuidString.lowercased()).json"
+            let alreadyApplied = original.replacements?.contains { $0.runID == id } == true
+            if alreadyApplied {
+                guard try run.files.fingerprint(backup).sha256 == expected else { throw TranscriptFailure(code: .canonicalConflict) }
+                // Retry publication only. Do not overwrite later manual edits.
+                let metadata = try run.completedMetadata(count: original.segments.count, duration: run.metadata.activeDurationMs)
+                try await run.publish(original, metadata: metadata)
+                return original
+            }
+            guard try run.files.fingerprint("transcript.json").sha256 == expected else {
+                throw TranscriptFailure(code: .editConflict)
+            }
+            if let selection = version.selection {
+                guard try RetranscriptionSelection.resolve(selection.requested, in: original, duration: version.durationMs,
+                    explicitlySelectedSegmentIDs: selection.explicitlySelectedSegmentIDs) == selection else {
+                    throw TranscriptFailure(code: .editConflict)
+                }
+            }
+            let segments = try version.selection?.replacing(in: original, with: version.segments) ?? version.segments
+            let replacement = TranscriptReplacement(runID: id, range: version.selection?.effective,
+                model: version.session.model, languageMode: version.session.languageMode, appliedAt: Date())
+            let changed = try TranscriptDocument(sessionId: location.sessionID, segments: segments,
+                replacements: (original.replacements ?? []) + [replacement])
+            try TranscriptCanonical.validate(changed, sessionID: location.sessionID, duration: run.metadata.activeDurationMs)
+            guard try JSONEncoder().encode(changed).count <= 16 * 1024 * 1024 else { throw TranscriptFailure(code: .storage) }
+            try await run.reach(.beforeBackup)
+            try run.observe(backup)
+            if try run.files.identity(backup) == nil {
+                try run.files.writeData(run.files.readData("transcript.json", control: run.control), backup)
+                try run.observe(backup)
+            }
+            guard try run.files.fingerprint(backup).sha256 == expected else { throw TranscriptFailure(code: .canonicalConflict) }
+            try await run.reach(.afterBackup)
+            try await run.writeCanonical(changed)
+            let metadata = try run.completedMetadata(count: changed.segments.count, duration: run.metadata.activeDurationMs, edited: true)
+            try await run.publish(changed, metadata: metadata)
+            return changed
         }
     }
 
@@ -217,7 +276,7 @@ private final class TranscriptFileTransaction {
         }
     }
 
-    private func observe(_ path: String) throws {
+    func observe(_ path: String) throws {
         observations[path] = try files.identity(path).map(Observation.present) ?? .absent
     }
     func validate() throws {
