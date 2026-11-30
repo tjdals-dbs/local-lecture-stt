@@ -115,3 +115,45 @@ python3 -B tools/t26/test_recovery_process.py \
 ```
 
 Final diff review covered deadline/completion arbitration, joined cleanup, model-free exhaustion, ordinary/late cancellation, storage-failure propagation, and existing canonical/journal/audio preservation. Only the repair source, its tests and architecture/acceptance documentation change. This remains a review-ready task candidate only after final-commit CI is verified; PROJECT_STATUS, the plan checklist, dev and main remain unchanged. The next task remains the coordinator's post-review decision.
+
+## 2026-11-30 cancellation-order repair
+
+The independent review of `8b3a1d8` found that cancellation requested before the deadline could still spend an attempt when the control poll or engine admission returned late. Both original counterexamples failed on the baseline in `red.xcresult` (two tests, four assertions), then passed after the repair in `focused2.xcresult` (23 recovery tests). An initial compile error in the timeout-wait closure's escaping annotation was corrected before these passing runs.
+
+The attempt now latches its first outcome. A deadline claims timeout while holding the shared control's failure lock; an existing control cancellation/failure prevents that claim. Direct task cancellation resolves the same latch synchronously. A separate one-shot cleanup task joins native cancellation even while `infer` is still suspended. Timer/caller cancellation cannot interrupt that join. The shared publication control is not failed by timeout: the prior bounded-exhaustion and partial-publication behavior remains. Persisted schemas and the 60-second product deadline are unchanged.
+
+Acceptance tests in `SpeechRecoveryTests.swift`:
+
+| Behavior | Test |
+| --- | --- |
+| Cancellation before the deadline despite delayed control polling; prior attempts 0/1 remain 0/1 | `testEarlyCancelBetweenControlPollsDoesNotSpendBudget` |
+| Control cancellation before deadline while inference admission/cleanup is held | `testCancellationBeforeDeadlineDoesNotConsumeAttemptDuringDelayedAdmission` |
+| Direct caller task cancellation has the same refund/join behavior | `testTaskCancellationBeforeDeadlineRefundsAttemptAndJoinsCleanup` |
+| An earlier storage failure remains the reported error and does not publish optional output | `testStorageFailureBeforeDeadlineIsNotHiddenByCancellationOrPartialPublication` |
+| Timeout before either control/task cancellation retains attempts 1/2; second attempt exhausts, later partial publication needs no model or additional inference | `testTimeoutCleanupIsJoinedAndLaterUserCancelDoesNotRefundConsumedTimeout` (expanded) |
+| Second timeout still publishes partial output and never performs a third inference | `testSecondTimeoutPublishesExhaustedPartialWithoutThirdInferenceAndPreservesExistingData` (retained) |
+
+The new ordering tests use an Infrastructure-only injected deadline wait, avoiding reliance on a 20 ms timer winning a scheduler race in CI. Held engine admission and cleanup remain real async boundaries. Their fixture publishes a real partial transcript with an edited, journaled segment; MOV, M4A, JSONL, canonical JSON, TXT and MD are compared byte-for-byte after cancellation. Cleanup/unload and scope balance are checked, and cancelled second attempts remain pending. Successful timeout exhaustion retains the incomplete notice and existing text. The first-timeout/second-timeout and publication-fault regressions from the prior repair also remain green.
+
+Local validation on the final source: **640 unit + 22 integration = 662 tests passed** (`full.xcresult`). Related suites passed **112 tests** (`focused3.xcresult`); the six table selectors each ran ten times, **60 executions passed** (`order-repeat.xcresult`). SwiftPM build and Python groups **4 + 3 + 3 + 8 = 18 passed**, including process-kill recovery. Evidence directory: `/private/tmp/stt-t27-cancellation-repair`.
+
+```sh
+xcodebuild -project LocalLectureSTT.xcodeproj -scheme LocalLectureSTT \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath /private/tmp/stt-t27-review-8b3a1d8/DerivedData \
+  -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+  -parallel-testing-enabled NO \
+  -resultBundlePath /private/tmp/stt-t27-cancellation-repair/full.xcresult \
+  -test-timeouts-enabled YES -default-test-execution-time-allowance 60 \
+  CODE_SIGNING_ALLOWED=NO build test
+swift build --scratch-path /private/tmp/stt-t27-cancellation-repair/CLI --disable-automatic-resolution
+python3 -B -m unittest discover -s tools/t16
+swiftc -O tools/t27/ProcessMonitor.swift -o /private/tmp/stt-t27-cancellation-repair/process-monitor
+python3 -B tools/t27/test_validation_tools.py --monitor /private/tmp/stt-t27-cancellation-repair/process-monitor
+python3 -B tools/t27/test_model_sandbox.py --probe /private/tmp/stt-t27-cancellation-repair/CLI/debug/stt-benchmark
+python3 -B tools/t26/test_recovery_process.py \
+  --probe /private/tmp/stt-t27-cancellation-repair/CLI/debug/stt-benchmark \
+  --results /private/tmp/stt-t27-cancellation-repair/process-results.json
+```
+
+The focused run uses the same Xcode flags with `-only-testing:LocalLectureSTTTests/` selectors for `SpeechRecoveryTests`, `AppLifecycleTests`, `LiveSTTCoordinatorTests` and `TranscriptFinalizationTests`. The repeated run adds `-test-iterations 10` and the six table selectors under `SpeechRecoveryTests`, using its own result path. Logs are `focused3.log`, `order-repeat.log`, `full.log`, `swift-build.log` and `python-*.log`. Final diff review checked lock ordering, first-failure preservation, task/timer/cleanup lifetime, partial-publication reuse and byte preservation. Exact-final-commit CI must be verified after push; it is reported separately, not inferred from the earlier run. G1 and physical long-duration checks remain unverified; no completion/checklist update, dev/main integration or branch deletion is authorized.

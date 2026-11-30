@@ -2,6 +2,85 @@ import XCTest
 @testable import LocalLectureSTT
 
 final class SpeechRecoveryTests: XCTestCase {
+    func testEarlyCancelBetweenControlPollsDoesNotSpendBudget() async throws {
+        for priorAttempts in [0, 1] {
+            let admission = T14Gate(), deadline = T14Gate()
+            let f = try await RecoveryFixture.make(gateAt: 0, gate: admission, hang: true)
+            addTeardownBlock { await admission.release(); await deadline.release(); try await f.catalogStore.close(); f.audio.clean() }
+            let preserved = try await cancellationCheckpoint(f, attempts: priorAttempts)
+            let control = AudioFinalizationControl()
+            let store = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in f.engine },
+                waitForTimeout: { _ in await deadline.hold(); try Task.checkCancellation() })
+            let run = Task { await f.finish(store: store, control: control) }
+            try await admission.wait(); try await deadline.wait()
+            // Force the deadline after cancellation, independently of the 50ms poll.
+            control.cancel(); await admission.release(); await deadline.release()
+            let result = await run.value
+            XCTAssertEqual(result.failure, .cancelled)
+            let missing = try XCTUnwrap(f.ledger().entries.first { $0.range.start == 0 })
+            XCTAssertEqual(missing.attempts, priorAttempts); XCTAssertEqual(missing.state, .pending)
+            for (path, bytes) in preserved { XCTAssertEqual(try Data(contentsOf: f.audio.url(path)), bytes, path) }
+            let scopes = await f.audio.bookmarks.counts(); XCTAssertEqual(scopes[0], scopes[1])
+        }
+    }
+
+    func testCancellationBeforeDeadlineDoesNotConsumeAttemptDuringDelayedAdmission() async throws {
+        try await checkCancellationDuringDelayedAdmission(cancelTask: false)
+    }
+
+    func testTaskCancellationBeforeDeadlineRefundsAttemptAndJoinsCleanup() async throws {
+        try await checkCancellationDuringDelayedAdmission(cancelTask: true)
+    }
+
+    private func checkCancellationDuringDelayedAdmission(cancelTask: Bool) async throws {
+        for priorAttempts in [0, 1] {
+            let admission = T14Gate(), cleanup = T14Gate(), deadline = T14Gate()
+            let f = try await RecoveryFixture.make(gateAt: 0, gate: admission, hang: true, cancelGate: cleanup)
+            addTeardownBlock {
+                await admission.release(); await cleanup.release(); await deadline.release()
+                try await f.catalogStore.close(); f.audio.clean()
+            }
+            let preserved = try await cancellationCheckpoint(f, attempts: priorAttempts)
+            let control = AudioFinalizationControl()
+            let store = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in f.engine },
+                waitForTimeout: { _ in await deadline.hold(); try Task.checkCancellation() })
+            let run = Task { await f.finish(store: store, control: control) }
+            try await admission.wait(); try await deadline.wait()
+            if cancelTask { run.cancel() } else { control.cancel() }
+            await deadline.release()
+            try await cleanup.wait() // Cancellation must reach the engine even before infer returns.
+            let held = await f.engine.counts; XCTAssertEqual(held, [1, 0])
+            let active = await f.audio.bookmarks.counts(); XCTAssertGreaterThan(active[0], active[1])
+            await admission.release(); await cleanup.release()
+            let result = await run.value
+            XCTAssertEqual(result.failure, .cancelled)
+            let missing = try XCTUnwrap(f.ledger().entries.first { $0.range.start == 0 })
+            XCTAssertEqual(missing.attempts, priorAttempts); XCTAssertEqual(missing.state, .pending)
+            for (path, bytes) in preserved { XCTAssertEqual(try Data(contentsOf: f.audio.url(path)), bytes, path) }
+            let counts = await f.engine.counts; XCTAssertEqual(counts[1], 1)
+            let scopes = await f.audio.bookmarks.counts(); XCTAssertEqual(scopes[0], scopes[1])
+        }
+    }
+
+    func testStorageFailureBeforeDeadlineIsNotHiddenByCancellationOrPartialPublication() async throws {
+        let admission = T14Gate(), deadline = T14Gate()
+        let f = try await RecoveryFixture.make(gateAt: 0, gate: admission, hang: true)
+        addTeardownBlock { await admission.release(); await deadline.release(); try await f.catalogStore.close(); f.audio.clean() }
+        let preserved = try await cancellationCheckpoint(f, attempts: 0)
+        let control = AudioFinalizationControl()
+        let store = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in f.engine },
+            waitForTimeout: { _ in await deadline.hold(); try Task.checkCancellation() })
+        let run = Task { await f.finish(store: store, control: control) }
+        try await admission.wait(); try await deadline.wait()
+        control.fail(.persistence); await deadline.release(); await admission.release()
+        let result = await run.value
+        XCTAssertEqual(result.failure, .persistence); XCTAssertEqual(result.transcriptFailure?.code, .storage)
+        XCTAssertEqual(control.outcome().0, .persistence)
+        for (path, bytes) in preserved { XCTAssertEqual(try Data(contentsOf: f.audio.url(path)), bytes, path) }
+        let requests = await f.engine.requests; XCTAssertEqual(requests.count, 1)
+        let scopes = await f.audio.bookmarks.counts(); XCTAssertEqual(scopes[0], scopes[1])
+    }
+
     func testCoverageSubtractsCompleteSilenceAndSplitsOnlyMissingIntervals() throws {
         var doc = try SpeechRecoveryDocument(session: STTTestFixture.session(), language: .init("ko"))
         doc.register(try .init(1_000, 2_000)); doc.entries[0].state = .complete
@@ -273,22 +352,41 @@ final class SpeechRecoveryTests: XCTestCase {
     }
 
     func testTimeoutCleanupIsJoinedAndLaterUserCancelDoesNotRefundConsumedTimeout() async throws {
-        let gate = T14Gate()
-        let f = try await RecoveryFixture.make(hang: true, cancelGate: gate)
-        addTeardownBlock { await gate.release(); try await f.catalogStore.close(); f.audio.clean() }
-        let control = AudioFinalizationControl()
-        let store = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in f.engine }, requestTimeout: .milliseconds(50))
-        let run = Task { await f.finish(store: store, control: control) }
-        try await gate.wait()
-        let held = await f.engine.counts; XCTAssertEqual(held, [1, 0])
-        let activeScopes = await f.audio.bookmarks.counts(); XCTAssertGreaterThan(activeScopes[0], activeScopes[1])
-        XCTAssertFalse(FileManager.default.fileExists(atPath: f.audio.url("transcript.md").path))
-        control.cancel(); await gate.release()
-        let cancelled = await run.value
-        XCTAssertEqual(cancelled.failure, .cancelled)
-        XCTAssertEqual(try f.ledger().entries.first { $0.range.start == 0 }?.attempts, 1)
-        let counts = await f.engine.counts; XCTAssertEqual(counts[1], 1)
-        let scopes = await f.audio.bookmarks.counts(); XCTAssertEqual(scopes[0], scopes[1])
+        for (priorAttempts, cancelTask) in [(0, false), (1, false), (0, true), (1, true)] {
+            let cleanup = T14Gate(), deadline = T14Gate()
+            let f = try await RecoveryFixture.make(hang: true, cancelGate: cleanup)
+            addTeardownBlock { await cleanup.release(); await deadline.release(); try await f.catalogStore.close(); f.audio.clean() }
+            let preserved = try await cancellationCheckpoint(f, attempts: priorAttempts)
+            let control = AudioFinalizationControl()
+            let store = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in f.engine },
+                waitForTimeout: { _ in await deadline.hold(); try Task.checkCancellation() })
+            let run = Task { await f.finish(store: store, control: control) }
+            try await deadline.wait(); await deadline.release()
+            try await cleanup.wait() // Timeout has already won; keep native cleanup outstanding.
+            let held = await f.engine.counts; XCTAssertEqual(held, [1, 0])
+            let active = await f.audio.bookmarks.counts(); XCTAssertGreaterThan(active[0], active[1])
+            if cancelTask { run.cancel() } else { control.cancel() }
+            await cleanup.release()
+            let cancelled = await run.value
+            XCTAssertEqual(cancelled.failure, .cancelled)
+            let missing = try XCTUnwrap(f.ledger().entries.first { $0.range.start == 0 })
+            XCTAssertEqual(missing.attempts, priorAttempts + 1)
+            XCTAssertEqual(missing.state, priorAttempts == 0 ? .pending : .exhausted)
+            for (path, bytes) in preserved { XCTAssertEqual(try Data(contentsOf: f.audio.url(path)), bytes, path) }
+            let counts = await f.engine.counts; XCTAssertEqual(counts[1], 1)
+            let scopes = await f.audio.bookmarks.counts(); XCTAssertEqual(scopes[0], scopes[1])
+            if priorAttempts == 1 {
+                let noModel = FileSpeechRecoveryStore(roots: f.audio.roots, makeEngine: { _ in
+                    XCTFail("exhausted publication must not construct an engine"); throw STTEngineError(.loadFailed)
+                })
+                let retried = await f.finish(store: noModel)
+                XCTAssertEqual(retried.transcriptFailure?.code, .speechIncomplete)
+                XCTAssertEqual(try Data(contentsOf: f.audio.url("transcript.json")), preserved["transcript.json"])
+                let md = try String(contentsOf: f.audio.url("transcript.md"), encoding: .utf8)
+                XCTAssertTrue(md.contains("미복구 1구간")); XCTAssertTrue(md.contains("사용자 수정 보존"))
+                let requests = await f.engine.requests; XCTAssertEqual(requests.count, 1)
+            }
+        }
     }
 
     func testSecondTimeoutPublicationFaultRetriesSavedPartialWithoutModelOrInference() async throws {
@@ -417,6 +515,27 @@ final class SpeechRecoveryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), altered)
         let detail = try await f.detail.load(f.audio.location)
         XCTAssertFalse(detail.editable)
+    }
+
+    /// A real published partial with one pending gap and one edited, journaled segment.
+    private func cancellationCheckpoint(_ f: RecoveryFixture, attempts: Int) async throws -> [String: Data] {
+        let kept = try segment(0, 1_100, 1_900, "기존 확정")
+        try await f.store.prepare([kept], range: .init(1_000, 2_000), language: .init("ko"), at: f.audio.location)
+        try await f.audio.repository.appendTranscriptJournal(.init(sessionId: f.audio.location.sessionID, segment: kept), at: f.audio.location)
+        _ = try await f.store.complete(.init(1_000, 2_000), at: f.audio.location)
+        var ledger = try f.ledger(); ledger.captureEnded = true
+        let index = try XCTUnwrap(ledger.entries.firstIndex { $0.range.start == 0 })
+        ledger.entries[index].attempts = attempts
+        try JSONEncoder().encode(ledger).write(to: f.audio.url(SpeechRecoveryDocument.path))
+        var edited = kept; edited.text = "사용자 수정 보존"
+        try JSONEncoder().encode(TranscriptDocument(sessionId: f.audio.location.sessionID, segments: [edited]))
+            .write(to: f.audio.url("transcript.json"))
+        let audio = await f.audio.worker().finalize(.init(location: f.audio.location), control: .init(), progress: { _ in })
+        XCTAssertNil(audio.failure)
+        _ = try await f.transcripts.finalize(at: f.audio.location, audio: audio, control: .init())
+        let paths = [FinalizationFileAccess.source, "audio.m4a", SessionArtifact.transcriptJournal.relativePath,
+                     "transcript.json", "transcript.txt", "transcript.md"]
+        return try Dictionary(uniqueKeysWithValues: paths.map { ($0, try Data(contentsOf: f.audio.url($0))) })
     }
 
     private func segment(_ sequence: Int64, _ start: Int64, _ end: Int64, _ text: String) throws -> TranscriptSegment {

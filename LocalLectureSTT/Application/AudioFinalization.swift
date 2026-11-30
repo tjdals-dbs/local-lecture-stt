@@ -189,6 +189,14 @@ final class AudioFinalizationControl: @unchecked Sendable {
     }
     func cancel() { lock.withLock { if !deletionCommitted && first == nil { first = .cancelled } } }
     func check() throws { try lock.withLock { if let first { throw first } } }
+    /// Claim a child-operation outcome atomically against cancellation/failure.
+    /// The synchronous body must not call back into this control.
+    func withActiveState<T>(_ body: () -> T) throws -> T {
+        try lock.withLock {
+            if let first { throw first }
+            return body()
+        }
+    }
     func warning(_ code: String) { lock.withLock { secondary.append(code) } }
     func outcome() -> (AudioFinalizationCode?, [String]) { lock.withLock { (first, secondary) } }
     func commitDeletion(_ body: () throws -> Void) throws {

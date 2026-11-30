@@ -4,16 +4,20 @@ import Foundation
 actor FileSpeechRecoveryStore: SpeechRecoveryRecording, SpeechGapRepairing {
     typealias EngineFactory = @Sendable (STTModelConfiguration) throws -> any STTEngine
     typealias AudioReader = @Sendable (FinalizationFileAccess, FinalizationFileEvidence, SpeechRecoveryRange, AudioFinalizationControl) async throws -> [Float]
+    typealias TimeoutWait = @Sendable (Duration) async throws -> Void
     private let roots: StorageRootManager
     private let makeEngine: EngineFactory
     private let readAudio: AudioReader
     private let requestTimeout: Duration
+    private let waitForTimeout: TimeoutWait
     private var active = Set<SessionID>()
 
     init(roots: StorageRootManager, makeEngine: @escaping EngineFactory,
          readAudio: @escaping AudioReader = FileSpeechRecoveryStore.decode,
-         requestTimeout: Duration = .seconds(60)) {
+         requestTimeout: Duration = .seconds(60),
+         waitForTimeout: @escaping TimeoutWait = { try await Task.sleep(for: $0) }) {
         self.roots = roots; self.makeEngine = makeEngine; self.readAudio = readAudio; self.requestTimeout = requestTimeout
+        self.waitForTimeout = waitForTimeout
     }
 
     func initialize(_ session: STTSessionConfiguration, at location: SessionLocation) async throws {
@@ -118,8 +122,8 @@ actor FileSpeechRecoveryStore: SpeechRecoveryRecording, SpeechGapRepairing {
                 }
                 let duration = metadataDuration(audio, original: try files.readJSON(SessionMetadataDocument.self, "metadata.json"))
                 let run = try SpeechRepairTransaction(files: files, document: original, audio: final, duration: duration, control: control)
-                let factory = makeEngine, reader = readAudio, timeout = requestTimeout
-                let work = Task { try await run.repair(makeEngine: factory, readAudio: reader, timeout: timeout) }
+                let factory = makeEngine, reader = readAudio, timeout = requestTimeout, wait = waitForTimeout
+                let work = Task { try await run.repair(makeEngine: factory, readAudio: reader, timeout: timeout, waitForTimeout: wait) }
                 let cancellation = Task {
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .milliseconds(50)); try control.check() }
@@ -214,38 +218,45 @@ private final class SpeechRepairTransaction: @unchecked Sendable {
         guard let next = try files.identity(SpeechRecoveryDocument.path) else { throw AudioFinalizationCode.persistence }
         stamp = next
     }
-    private func infer(_ engine: any STTEngine, request: STTInferenceRequest, timeout: Duration) async throws -> STTResponse {
-        let deadline = SpeechRecoveryDeadline()
-        let watchdog = Task {
-            do { try await Task.sleep(for: timeout) } catch { return }
-            guard deadline.expire() else { return }
-            try? await engine.cancel()
+    private func infer(_ engine: any STTEngine, request: STTInferenceRequest, timeout: Duration,
+                       waitForTimeout: @escaping FileSpeechRecoveryStore.TimeoutWait) async throws -> STTResponse {
+        let attempt = SpeechRecoveryAttempt()
+        // Cleanup has a separate lifetime: cancelling the timer or caller must
+        // never interrupt the native cancellation join.
+        let cleanup = Task {
+            for await _ in attempt.cleanupRequests { try? await engine.cancel() }
         }
-        let outcome: Result<STTResponse, Error>
-        do {
-            let feed = try await engine.infer(request)
-            var final: STTResponse?
-            var revision: Int64 = 0
-            for await response in try feed.events() {
+        let watchdog = Task {
+            do { try await waitForTimeout(timeout) } catch { return }
+            attempt.expire(control: control)
+        }
+        return try await withTaskCancellationHandler {
+            let outcome: Result<STTResponse, Error>
+            do {
                 try check()
-                guard response.context == request.context, response.revision > revision else { throw STTEngineError(.invalidResponse) }
-                revision = response.revision
-                if let failure = response.failure { throw failure }
-                if response.kind == .final { final = response }
-            }
-            guard let final else { throw STTEngineError(.invalidResponse) }
-            outcome = .success(final)
-        } catch { outcome = .failure(error) }
-        // A timeout belongs to this attempt, not the control used to publish
-        // partial transcripts. Once expiry wins, never cancel its cleanup task.
-        let timedOut = deadline.disarm()
-        if !timedOut { watchdog.cancel() }
-        await watchdog.value
-        if timedOut { throw SpeechRecoveryTimeout() }
-        try check()
-        return try outcome.get()
+                let feed = try await engine.infer(request)
+                var final: STTResponse?
+                var revision: Int64 = 0
+                for await response in try feed.events() {
+                    try check()
+                    guard response.context == request.context, response.revision > revision else { throw STTEngineError(.invalidResponse) }
+                    revision = response.revision
+                    if let failure = response.failure { throw failure }
+                    if response.kind == .final { final = response }
+                }
+                guard let final else { throw STTEngineError(.invalidResponse) }
+                outcome = .success(final)
+            } catch { outcome = .failure(error) }
+            let reason = attempt.finish()
+            watchdog.cancel(); await watchdog.value
+            await cleanup.value
+            if reason == .timedOut { throw SpeechRecoveryTimeout() }
+            try check()
+            return try outcome.get()
+        } onCancel: { attempt.cancel() }
     }
-    func repair(makeEngine: FileSpeechRecoveryStore.EngineFactory, readAudio: FileSpeechRecoveryStore.AudioReader, timeout: Duration) async throws -> SpeechRecoverySummary {
+    func repair(makeEngine: FileSpeechRecoveryStore.EngineFactory, readAudio: FileSpeechRecoveryStore.AudioReader,
+                timeout: Duration, waitForTimeout: @escaping FileSpeechRecoveryStore.TimeoutWait) async throws -> SpeechRecoverySummary {
         try check()
         if !document.captureEnded {
             if let selected = metadata.detectedLanguage {
@@ -297,7 +308,7 @@ private final class SpeechRepairTransaction: @unchecked Sendable {
                         let request = try STTInferenceRequest(session: session, requestID: .init(UUID()), sequence: sequence,
                             mediaStart: .init(entry.range.start), audio: .init(format: STTInputFormat(), frameCount: pcm.count, samples: pcm))
                         sequence += 1
-                        let final = try await infer(engine, request: request, timeout: timeout)
+                        let final = try await infer(engine, request: request, timeout: timeout, waitForTimeout: waitForTimeout)
                         if let language = final.detectedLanguage {
                             guard document.language == nil || document.language == language else { throw STTEngineError(.invalidResponse) }
                             document.language = language
@@ -345,11 +356,34 @@ private final class SpeechRepairTransaction: @unchecked Sendable {
 
 private struct SpeechRecoveryTimeout: Error {}
 
-/// Atomically choose completion or expiry, then join an expired timer's cleanup.
-private final class SpeechRecoveryDeadline: @unchecked Sendable {
+/// First event wins. Control failure and timeout claim share the control lock;
+/// direct task cancellation and completion also arbitrate under this latch.
+private final class SpeechRecoveryAttempt: @unchecked Sendable {
+    enum Outcome { case active, completed, cancelled, timedOut }
     private let lock = NSLock()
-    private var active = true
-    private var expired = false
-    func expire() -> Bool { lock.withLock { guard active else { return false }; active = false; expired = true; return true } }
-    func disarm() -> Bool { lock.withLock { active = false; return expired } }
+    private var outcome = Outcome.active
+    let cleanupRequests: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+    init() {
+        let pair = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        cleanupRequests = pair.stream; continuation = pair.continuation
+    }
+    private func stop(_ reason: Outcome) {
+        lock.withLock {
+            guard outcome == .active else { return }
+            outcome = reason
+            continuation.yield(()); continuation.finish()
+        }
+    }
+    func cancel() { stop(.cancelled) }
+    func expire(control: AudioFinalizationControl) {
+        do { try control.withActiveState { stop(.timedOut) } }
+        catch { cancel() }
+    }
+    func finish() -> Outcome {
+        lock.withLock {
+            if outcome == .active { outcome = .completed; continuation.finish() }
+            return outcome
+        }
+    }
 }
