@@ -1,14 +1,14 @@
 # Local Lecture STT Project Status
 
 - Status document version: 1.0
-- Last updated: 2026-11-26
+- Last updated: 2026-11-30
 - Specification baseline: `MVP_SPEC.md` 1.0, confirmed
 - Implementation plan: `IMPLEMENTATION_PLAN.md` 1.5
 
 ## Current position
 
-- Current milestone: M5 validation; T26 fault-injection and recovery integration tests are reviewed and integrated. G3 remains passed; G1 remains unverified.
-- Next step: T27 long-duration, performance, offline and direct-distribution validation, under separate authorization. T27 has not started; physical G1 evidence remains pending.
+- Current milestone: M5 validation; the reviewed T27 validation-readiness and STT recovery repairs are partially integrated into dev. T27 as a whole remains incomplete. G3 remains passed; G1 remains unverified.
+- Next step: complete the deferred T27 long-duration, performance, offline and direct-distribution validation matrix when authorized. Physical G1 and T27 long-duration evidence remains unverified. [Remaining validation](docs/T27_VALIDATION.md)
 - Latest completed Task: T26 fault-injection and recovery validation, independently reviewed and squash-integrated into dev under the 2026-11-26 continuous-work authorization.
 - Latest passed gate: G3 feature completeness, independently reviewed on 2026-11-25. G1 remains Unverified; no main promotion or release tag is authorized.
 - The recording app uses pinned whisper.cpp with verified non-quantized large-v3. After capture and speech settlement, it compacts the journal to canonical JSON, generates TXT/Markdown, and completes metadata/catalog publication. T18 segment order and times are preserved; healthy completed sessions verify on read-only roots, while missing/stale exports require repair. The single window now provides session rows, root selection, a validated model picker and model download/import/deletion management. Text-only editing is available through the repository API; active recording now has stable final/partial transcript presentation, scroll-follow controls and background progress; completed-session detail now provides playback/seek, text/title editing, derived regeneration, Finder reveal and confirmed Trash. [T23 acceptance](docs/T23_ACCEPTANCE.md). [Architecture](docs/ARCHITECTURE.md#t20-canonical-transcript-and-derived-files) · [Engine and model decision](docs/T16_ENGINE_MODEL_DECISION.md)
@@ -17,11 +17,11 @@
 
 - Remote: public `origin` is connected to `https://github.com/tjdals-dbs/local-lecture-stt.git`. On 2026-11-25 the user approved retaining public visibility after the code/history/Actions audit and accepted the personal email and local-path exposure.
 - GitHub default branch: `main`
-- Approved T26 source on `task/t26-fault-recovery-validation`: `eaca579be95cbc1da35d748a6bea3438765fb7d0`. Candidate full validation passed 624 XCTest, CLI/Python/process and Release checks; [exact-source CI](https://github.com/tjdals-dbs/local-lecture-stt/actions/runs/45650508753) passed. Separate review rebuilt the probe and passed 80 focused XCTest plus 8 process tests (17 SIGKILL subcases). [Evidence](docs/T26_ACCEPTANCE.md#independent-review-and-authorized-dev-integration).
-- `dev` integration base: `e04b5c2673b58a75735dc616a0edabf76a940b3e` (verified G3 repair integration). The final delivery records the resulting T26 dev SHA, committed-dev full validation, exact-commit CI and branch cleanup. Source CI does not substitute for integration checks.
+- Approved T27 partial-integration source on `task/t27-validation-readiness`: `76a952334a513ae2a489582fd476cace2d4201a5`. Candidate validation passed 662 XCTest and 18 Python/process tests; [exact-source CI](https://github.com/tjdals-dbs/local-lecture-stt/actions/runs/46356910554) passed. Independent re-review passed 114 focused tests, including both original cancellation-order counterexamples. [Scope and evidence](docs/T27_STT_RECOVERY.md#2026-11-30-authorized-partial-dev-integration)
+- `dev` integration base: `ac683f2976bc9396d8868e4312ed5246a2706f87` (T26 integration). The final delivery records the resulting partial-integration dev SHA, committed-dev full validation and exact-commit CI. Source CI does not substitute for integration checks. The T27 task branch is retained for remaining validation.
 - `main` and `origin/main`: preserved at the verified T01 baseline `38e126f92ac823d29306ea8c1f7703f7060a5818`
 - `main` policy: only buildable and runnable verified versions
-- `dev` policy: integration branch for completed Tasks
+- `dev` policy: integration branch for completed Tasks; the user explicitly authorized reviewed T27 repairs as a partial integration without Task completion on 2026-11-30.
 - Task policy: one fresh implementation session and one `task/tNN-*` branch per Task; the same session handles review fixes and later authorized integration
 - Review policy: a task-branch CI-backed candidate must pass a separate acceptance/diff/test review before any completion status or dev integration; T26 has explicit authorization to continue after that review.
 - Pull Request policy: no PR for normal Tasks; reviewed work is locally squash merged into dev only with user authorization (a separate prompt by default, or an explicitly authorized continuous cycle such as T21 through T26).
@@ -66,7 +66,7 @@ The actual Git status and remote state must be rechecked at the start of every t
 
 ## Implementation Task status
 
-Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26 and G3 feature review. T27 is next, not yet implemented. G1 remains **Unverified**. G2 passed on 2026-11-15; G3 passed on 2026-11-25.
+Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26 and G3 feature review. T27 readiness and STT recovery repairs are partially integrated, but the T27 completion checkbox remains unchecked. G1 and T27 long-duration physical validation remain **Unverified**. G2 passed on 2026-11-15; G3 passed on 2026-11-25; G4 remains pending.
 
 ## Gate status
 
@@ -79,6 +79,8 @@ Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26 and G3 feat
 | G4 MVP complete | Pending | `v0.1.0` |
 
 ## Confirmed workflow decisions
+
+- T27 partial integration authorization (2026-11-30): after independent re-review, the user authorized squash integration of `76a9523` and committed-dev build/tests/CI only. This supersedes the earlier no-dev-integration restriction for the reviewed repairs. It does not authorize whole-T27 completion, gate promotion, release or main changes. Retain the T27 task branch and unchecked checklist; G1 and physical long-duration tests remain unverified.
 
 - T26 authorization (2026-11-26): the user requested the continuous cycle with fewer intermediate instructions. After a separate review, proceed through needed same-Task repairs, full tests/task CI, dev integration/full validation/CI and branch cleanup. This supersedes earlier T26 exclusions for this Task only. G1 stays unverified; main/tag promotion and T27 remain excluded.
 

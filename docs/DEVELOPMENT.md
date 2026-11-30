@@ -1018,3 +1018,26 @@ python3 -B tools/t26/test_recovery_process.py \
 ```
 
 The helper is never compiled into the GUI app. CI runs this command after the SwiftPM/Python checks and before Release verification, and prints its measurements. A custom SwiftPM scratch path must be used consistently for both build and executable lookup. XCTest full/focused/repeated commands, 17.6 scenario mapping, loss measurements, known harness failures and pending physical procedures are in [T26 acceptance](T26_ACCEPTANCE.md). G1 remains unverified. Do not treat a generated result file or an active-prefix snapshot as a claim of real hardware/power-loss validation.
+
+## T27 validation preparation
+
+[T27 validation](T27_VALIDATION.md) records the user's preparation-only scope, the local ad-hoc app build, external resource sampler, short actual-model/network-denied checks and the pending long-duration/offline GUI matrix. The GUI excludes all `tools/t27` files. `ModelSandboxProbe.swift` and `SpeechReplayProbe.swift` are compiled into the developer benchmark; the other tools remain standalone. CI runs three observer/build-helper checks and three OS-sandbox repository checks; this does not run or pass the ten-hour physical validation. The helper refuses an existing app output directory and stores all results outside Git. T27, G1 and G4 must not be marked complete from these preparation results.
+
+
+The T27 signed-GUI import repair uses `O_SEARCH` for ancestors and read access only for the final directory. Existing ancestors are opened before attempting creation; missing paths alone use `mkdirat`, with the existing parent sync retained. Per-component `O_NOFOLLOW`, identity checks and pinned file operations remain. The same ancestor-access correction applies to local diagnostic logs. Reproduce the denied-parent test with:
+
+```sh
+swift build --scratch-path /private/tmp/stt-t15-validation.Uth8xp/CLI --disable-automatic-resolution
+python3 -B tools/t27/test_model_sandbox.py --probe /private/tmp/stt-t15-validation.Uth8xp/CLI/debug/stt-benchmark
+```
+
+The probe uses marked disposable `/private/tmp/T27-Model-*` fixtures, synthetic checksummed models and the real repository/capacity/diagnostic implementations. The test first proves directory listing is denied by the OS profile, then checks source-preserving imports, coexistence, repeat import, scope release and symlink rejection. This is not an NSOpenPanel security-extension test; repeat the native picker import with the rebuilt signed app as described in [T27 validation](T27_VALIDATION.md#sandbox-모델-가져오기-보완).
+
+`stt-benchmark speech-replay CATALOG MODEL_STORE INPUT_F32 NEW_OUTPUT_DIR LANGUAGE` replays up to ten minutes of already-decoded 16 kHz mono Float32 PCM through the product VAD, interval engine and reconciler. `LANGUAGE` is `korean`, `english` or `automatic`. It uses 100 ms input blocks and serially processes all final windows plus sampled open windows, with the same bounded previous-final text hint as the live coordinator. Its `attempts.json` records input times, stage, segment counts and failure codes only. It never updates a session or exports recognized text. This isolates adapter behavior; it does not reproduce microphone scheduling, backpressure or measure real-time latency. Keep inputs, weights, native logs and reports outside Git. See the local replay evidence in [T27 validation](T27_VALIDATION.md).
+
+
+## T27 automatic speech recovery checks
+
+The approved addition to T27 is specified in MVP_SPEC §10.6. [Acceptance and limitations](T27_STT_RECOVERY.md) cover the live coordinator, atomic recovery sidecar, actual AAC range decoding, real file/catalog/detail integration and fresh-start scanner recovery. Run focused tests using the normal Debug configuration and `-only-testing:LocalLectureSTTTests/LiveSTTCoordinatorTests -only-testing:LocalLectureSTTTests/SpeechRecoveryTests`. The full suite is still required. Local evidence uses `-parallel-testing-enabled NO` and fresh result-bundle paths to separate test-runner exits from assertion failures. CI continues its existing full build/test, SwiftPM, Python, Sandbox, process-kill and Release checks.
+
+Neither the new automated tests nor the previous sequential `speech-replay` probe demonstrate long-duration microphone performance. The 10-hour T27 matrix, signed GUI error/recovery interaction, true native deadlock, lid/TCC and G1 remain unverified. Never delete the recovery ledger or change its attempt counts in a user session to force a retry. Use generated fixtures for failure tests; recovery of pre-feature recordings is not automatically enabled.
