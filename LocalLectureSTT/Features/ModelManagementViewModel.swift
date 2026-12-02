@@ -50,6 +50,12 @@ final class ModelManagementViewModel: ObservableObject, LifecycleAuxiliaryWorkin
             return value
         }
     }
+    var speakerChoices: [ModelPackageDescriptor] {
+        inventory.compactMap { entry in
+            guard entry.state == .usable, let value = entry.manifest?.descriptor, FluidSpeakerProfile.supports(value) else { return nil }
+            return value
+        }
+    }
     var selectedDescriptor: ModelPackageDescriptor? { choices.first { $0.key == selectedKey } }
     var transferActive: Bool { downloads.contains { $0.phase == .transferring || $0.phase == .installing } }
     var busy: Bool { quiescing || operation != nil || transferActive || deletion != nil || recovery != nil }

@@ -45,6 +45,7 @@ struct SessionDetailView: View {
                     Button("문서 다시 생성") { Task { await model.regenerate() } }.disabled(!model.canEdit)
                 }.font(.caption)
                 retranscriptionControls
+                SpeakerAnalysisView(model: model)
                 if model.hasDraft { editor }
                 if let document = model.document {
                     if !document.editable {
@@ -73,6 +74,7 @@ struct SessionDetailView: View {
                                     }.monospacedDigit().buttonStyle(.link)
                                         .disabled(model.busy || !document.availableFiles.contains(.audio))
                                         .accessibilityLabel("\(TranscriptRenderer.timestamp(segment.startMs))로 이동")
+                                    if model.showsSpeakers { SegmentSpeakerMenu(model: model, segment: segment) }
                                     Text(segment.text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                                     Button { model.edit(segment) } label: { Image(systemName: "pencil") }
                                         .disabled(!model.canEdit).accessibilityLabel("이 구간 텍스트 수정")

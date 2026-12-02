@@ -136,7 +136,7 @@ final class ModelRepositoryTests: XCTestCase {
         let repository = f.repository()
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.store.path))
         let catalog = try await repository.catalog()
-        XCTAssertEqual(catalog.entries.map(\.engine), [WhisperCppProfile.identity])
+        XCTAssertEqual(catalog.entries.map(\.engine), [WhisperCppProfile.identity, FluidSpeakerProfile.identity])
         XCTAssertEqual(catalog.entries.first?.variant, "large-v3")
         XCTAssertEqual(catalog.schemaVersion, 1)
         let counts = await f.scope.counts(); XCTAssertEqual(counts, [0,0])

@@ -21,8 +21,18 @@ def verify(app):
         raise ValueError("Expected a symbol-bearing Release build without test bundles")
     catalog = contents / "Resources/model-catalog.json"
     candidate = Path(__file__).resolve().parent / "t15/candidate.json"
-    if json.loads(catalog.read_bytes()) != json.loads(candidate.read_bytes()):
+    actual = json.loads(catalog.read_bytes())
+    expected = json.loads(candidate.read_bytes())
+    stt = {**actual,
+           "entries": [e for e in actual["entries"] if e["engine"]["id"] == "whisper.cpp"],
+           "deliveries": [d for d in actual["deliveries"] if d["key"]["engineID"] == "whisper.cpp"]}
+    if stt != expected:
         raise ValueError("Product catalog differs from the selected T16 candidate")
+    source_catalog = Path(__file__).resolve().parents[1] / "LocalLectureSTT/Resources/model-catalog.json"
+    if actual != json.loads(source_catalog.read_bytes()):
+        raise ValueError("Product catalog differs from the reviewed complete catalog")
+    if "OfflineDiarizerManager" not in symbols or not (contents / "Resources/third-party-notices.txt").is_file():
+        raise ValueError("Missing offline diarization engine or third-party notices")
     print("Verified native engine linkage, bundle contents and pinned product catalog.")
 
 

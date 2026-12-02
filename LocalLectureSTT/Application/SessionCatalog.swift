@@ -403,6 +403,11 @@ actor SessionActivityRegistry {
         }
     }
 
+    /// Both offline analyses exclusively own inference and session mutation until cleanup joins.
+    func claimDiarization(at location: SessionLocation) -> SessionActivityReservation? {
+        claimRetranscription(at: location)
+    }
+
     func claimRetranscription(at location: SessionLocation) -> SessionActivityReservation? {
         guard entries.isEmpty else { return nil }
         return claim(at: location, owner: .retranscription)

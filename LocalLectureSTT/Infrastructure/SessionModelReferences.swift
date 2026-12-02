@@ -49,6 +49,15 @@ struct SessionModelReferenceChecker: ModelReferenceChecking {
                         }
                     } catch { warnings.append("Unreadable retranscription: \(rootID.rawValue.uuidString)/\(location.sessionID.rawValue.uuidString)/\(name)") }
                 }
+                for name in try directory.names() where name.hasPrefix("speakers-") && name.hasSuffix(".json") {
+                    do {
+                        let run = try files.readJSON(SpeakerAnalysis.self, name)
+                        try run.validate(at: location, name: name)
+                        if run.engine.id == descriptor.engine.id, run.model.id == descriptor.model.id, run.model.revision == descriptor.model.revision {
+                            matching.append(run.model.checksum == descriptor.model.checksum && run.engine.version == descriptor.engine.version)
+                        }
+                    } catch { warnings.append("Unreadable speaker analysis: \(rootID.rawValue.uuidString)/\(location.sessionID.rawValue.uuidString)/\(name)") }
+                }
                 if !matching.isEmpty { sessions.append(.init(rootID: rootID, sessionID: metadata.sessionId, checksumMatches: matching.allSatisfy { $0 })) }
             } catch { warnings.append("Unreadable session: \(rootID.rawValue.uuidString)/\(name)") }
         }

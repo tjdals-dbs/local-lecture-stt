@@ -310,7 +310,7 @@ actor UIModelRepository: ModelRepository {
     var deletionFailure = false
     var deletes = 0
     var referenceReport = ModelReferenceReport(sessions: [], warnings: [])
-    init() throws { descriptor = try BundledModelCatalogLoader().load().entries[0] }
+    init(descriptor: ModelPackageDescriptor? = nil) throws { self.descriptor = try descriptor ?? BundledModelCatalogLoader().load().entries[0] }
     func setState(_ value: ModelPackageState?) { state = value }
     func failInventory(_ value: Bool) { inventoryFailure = value }
     func failDelete(_ value: Bool) { deletionFailure = value }

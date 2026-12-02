@@ -1,0 +1,186 @@
+{
+  "revision": "5be40c5efd544dfa8dcc6feea22c8068e5a10763",
+  "patchVersion": "local-offline.2",
+  "files": [
+    {
+      "path": "Sources/FastClusterWrapper/FastClusterWrapper.cpp",
+      "upstreamSHA256": "ab95a7f5d2433fb05db36d8db4ecfbbbf3fc2c92ddfdbe0f71ae09e0e3f6716e",
+      "vendoredSHA256": "ab95a7f5d2433fb05db36d8db4ecfbbbf3fc2c92ddfdbe0f71ae09e0e3f6716e"
+    },
+    {
+      "path": "Sources/FastClusterWrapper/README.md",
+      "upstreamSHA256": "4223805976b2517270f4c16709f8df00eb192f0e7075f71a72b4245e5e4a049c",
+      "vendoredSHA256": "4223805976b2517270f4c16709f8df00eb192f0e7075f71a72b4245e5e4a049c"
+    },
+    {
+      "path": "Sources/FastClusterWrapper/fastcluster_internal.hpp",
+      "upstreamSHA256": "9ba52420e3732bb87cd3ee502323d2707bb6ce610c06c274a377b7b0ea195d4c",
+      "vendoredSHA256": "9ba52420e3732bb87cd3ee502323d2707bb6ce610c06c274a377b7b0ea195d4c"
+    },
+    {
+      "path": "Sources/FastClusterWrapper/include/FastClusterWrapper.h",
+      "upstreamSHA256": "55cdfaa990a32bb12d5c240679008ee25038df76d5190678650a27a82510308f",
+      "vendoredSHA256": "55cdfaa990a32bb12d5c240679008ee25038df76d5190678650a27a82510308f"
+    },
+    {
+      "path": "Sources/FastClusterWrapper/include/module.modulemap",
+      "upstreamSHA256": "9bcbb18469c85791c2c64b4028de73c7f388cfbfc76c763685ab8923abc0fa65",
+      "vendoredSHA256": "9bcbb18469c85791c2c64b4028de73c7f388cfbfc76c763685ab8923abc0fa65"
+    },
+    {
+      "path": "Sources/FluidAudio/ASR/Parakeet/SlidingWindow/TDT/Decoder/BlasIndex.swift",
+      "upstreamSHA256": "be146e4b9921415be7c0db3912ee0ce3f12d5365e02605d755b3120dd64b2eb8",
+      "vendoredSHA256": "675293c79ae1aa9328565d3fe959c793eac832d14cc892a8af0a9aa61368c93a"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Core/DiarizerTypes.swift",
+      "upstreamSHA256": "d23c8a9750d844b9f5e803c1bdaf90b88f244e8f6b03ba4062e166c0ddd6bb33",
+      "vendoredSHA256": "d23c8a9750d844b9f5e803c1bdaf90b88f244e8f6b03ba4062e166c0ddd6bb33"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/HungarianAssignment.swift",
+      "upstreamSHA256": "02b3f8e24aa4025d6293fb7bf0e58cd96de4678ec3b4879b856d8aa8254d6a0a",
+      "vendoredSHA256": "02b3f8e24aa4025d6293fb7bf0e58cd96de4678ec3b4879b856d8aa8254d6a0a"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Clustering/AHCClustering.swift",
+      "upstreamSHA256": "c33b22f19fc900d6a317ec310dbe103a18f6109efcd20cfca49039485ab24f52",
+      "vendoredSHA256": "c33b22f19fc900d6a317ec310dbe103a18f6109efcd20cfca49039485ab24f52"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Clustering/ConstrainedClusterAssignment.swift",
+      "upstreamSHA256": "1bc22479ef9d78d066d65e0bceca882f3058f5237223a44faad3a7bf30475c85",
+      "vendoredSHA256": "1bc22479ef9d78d066d65e0bceca882f3058f5237223a44faad3a7bf30475c85"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Clustering/KMeansClustering.swift",
+      "upstreamSHA256": "d30686c1e9f282c01c271eca752e3248c5767f3612b609f3b250020e3383d242",
+      "vendoredSHA256": "d30686c1e9f282c01c271eca752e3248c5767f3612b609f3b250020e3383d242"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Clustering/SpeakerCountConstraints.swift",
+      "upstreamSHA256": "90c2dc082062bb4b9b4084a6c5796e38833ecfdabb7fdd77c408c55aab91a915",
+      "vendoredSHA256": "90c2dc082062bb4b9b4084a6c5796e38833ecfdabb7fdd77c408c55aab91a915"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Clustering/VBxClustering.swift",
+      "upstreamSHA256": "c9749cc518c0e3df62d9dfa60ff75846151c1ffc1060e8afad7f3cd6677544de",
+      "vendoredSHA256": "c9749cc518c0e3df62d9dfa60ff75846151c1ffc1060e8afad7f3cd6677544de"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Core/OfflineDiarizerManager.swift",
+      "upstreamSHA256": "16d3e91ff605890cea2f585e0cd804823a56c0aef27e411f16a1572bd06431ae",
+      "vendoredSHA256": "15527a101f47a434daf8613971809aa537cf33e5dac53adddc5b42d1da5c3a73"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Core/OfflineDiarizerModels.swift",
+      "upstreamSHA256": "3f743dfdc4df9698c5de0100faac08583a8ba65c9c2a18daf7b168d1023497b4",
+      "vendoredSHA256": "9d721618ed43466166526d044dfe92bdbd98c005d599e346eb89193a123efca6"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Core/OfflineDiarizerTypes.swift",
+      "upstreamSHA256": "1c9c65d0af7adf7ed3afa26126e852f37244b8a1020d1a4fca859ca51e843373",
+      "vendoredSHA256": "1c9c65d0af7adf7ed3afa26126e852f37244b8a1020d1a4fca859ca51e843373"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Core/PreparedDiarization.swift",
+      "upstreamSHA256": "e48fa0856f40a63ebc14824a715a4933fe799dd184be539d9c288df506a36157",
+      "vendoredSHA256": "e48fa0856f40a63ebc14824a715a4933fe799dd184be539d9c288df506a36157"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Extraction/OfflineEmbeddingExtractor.swift",
+      "upstreamSHA256": "3379c0b01a37670f4daa3fdf598cec39cd490106c6634784e71223f311cfff39",
+      "vendoredSHA256": "3379c0b01a37670f4daa3fdf598cec39cd490106c6634784e71223f311cfff39"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Extraction/PLDATransform.swift",
+      "upstreamSHA256": "fe3da6ecef58a5fb55380780f43c5aa0c73f643b7f10557bf1e19219f427553f",
+      "vendoredSHA256": "fe3da6ecef58a5fb55380780f43c5aa0c73f643b7f10557bf1e19219f427553f"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Extraction/SilenceAwareFbank.swift",
+      "upstreamSHA256": "b7a63bd96b115928339a98b4ad4fcde235d3429ef546126a0bed3f48c0bd87df",
+      "vendoredSHA256": "b7a63bd96b115928339a98b4ad4fcde235d3429ef546126a0bed3f48c0bd87df"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Extraction/WeightInterpolation.swift",
+      "upstreamSHA256": "6653a34debc31923aa1c979e9db8f1ed620d378e5ceafb280e4bfa8b110e2aee",
+      "vendoredSHA256": "6653a34debc31923aa1c979e9db8f1ed620d378e5ceafb280e4bfa8b110e2aee"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Segmentation/OfflineSegmentationProcessor.swift",
+      "upstreamSHA256": "bd139dc367cdd0f51ab138de860aa1351d962d0be19e55779642721608b49506",
+      "vendoredSHA256": "bd139dc367cdd0f51ab138de860aa1351d962d0be19e55779642721608b49506"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Utils/OfflineReconstruction.swift",
+      "upstreamSHA256": "b37660ffde74ff79d8aaf6e18f22a1b73b53fdfb3fa1f34f1e6961c9296c332e",
+      "vendoredSHA256": "b37660ffde74ff79d8aaf6e18f22a1b73b53fdfb3fa1f34f1e6961c9296c332e"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Utils/VDSPOperations.swift",
+      "upstreamSHA256": "84b2d664d7d16ea820a0a8620bd25576ae2185387b120f5ea69ac6e20919902b",
+      "vendoredSHA256": "84b2d664d7d16ea820a0a8620bd25576ae2185387b120f5ea69ac6e20919902b"
+    },
+    {
+      "path": "Sources/FluidAudio/Diarizer/Offline/Utils/ZeroVoteReembedder.swift",
+      "upstreamSHA256": "311890c56aa6f8d755ac3ef8eed29744304e510ca8603fb2255d8ee8ce561767",
+      "vendoredSHA256": "311890c56aa6f8d755ac3ef8eed29744304e510ca8603fb2255d8ee8ce561767"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/ANEMemoryOptimizer.swift",
+      "upstreamSHA256": "bc6df7fb1d2256a7045174cd955de4c4dcc98369cec25f718a0803c1b6aec627",
+      "vendoredSHA256": "bc6df7fb1d2256a7045174cd955de4c4dcc98369cec25f718a0803c1b6aec627"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/ANEMemoryUtils.swift",
+      "upstreamSHA256": "074aa8b0780a8f6b6ece0ea06c54a1d715f130389f44c9203f5b7a2c31bb1cfa",
+      "vendoredSHA256": "074aa8b0780a8f6b6ece0ea06c54a1d715f130389f44c9203f5b7a2c31bb1cfa"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/AppLogger.swift",
+      "upstreamSHA256": "9602d3ae751f365451e04bec13ed5e8581070a36b7ab03fe261389164785e12e",
+      "vendoredSHA256": "9602d3ae751f365451e04bec13ed5e8581070a36b7ab03fe261389164785e12e"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/AudioConverter.swift",
+      "upstreamSHA256": "1b257f451e88cac51a6f0ac303d57a61783f0f28af994aa797d2659f3d0f991e",
+      "vendoredSHA256": "1b257f451e88cac51a6f0ac303d57a61783f0f28af994aa797d2659f3d0f991e"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/AudioSampleSource.swift",
+      "upstreamSHA256": "b84e58e7ce19af70643cadf7c60e2d0e03fef36f7272348de1cd3d5b4424eabb",
+      "vendoredSHA256": "b84e58e7ce19af70643cadf7c60e2d0e03fef36f7272348de1cd3d5b4424eabb"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/AudioSourceFactory.swift",
+      "upstreamSHA256": "6a5be192318b0a1299861a56b00662b96813059f3e22cde989f5512c88bd4cd6",
+      "vendoredSHA256": "418dabf4b9c6dd4dcd026a0f9d12cb03b189fc3ed242859615ec88aa3f39e7c8"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/Float16Conversion.swift",
+      "upstreamSHA256": "d3788e46d02213aff5dccd721a03a0b430e14cb087a4de4144d75cdb306a3c07",
+      "vendoredSHA256": "d3788e46d02213aff5dccd721a03a0b430e14cb087a4de4144d75cdb306a3c07"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/MLArrayCache.swift",
+      "upstreamSHA256": "fa4cd82b40a01aebc1ef7c2a4ba522732235fb33e6a1225a82fb2702139a1a7f",
+      "vendoredSHA256": "fa4cd82b40a01aebc1ef7c2a4ba522732235fb33e6a1225a82fb2702139a1a7f"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/MLModel+Prediction.swift",
+      "upstreamSHA256": "879f1d8afbae2b10d4a871063e0f4fb6b2fd57509a6abdf74879e6cc54737b49",
+      "vendoredSHA256": "879f1d8afbae2b10d4a871063e0f4fb6b2fd57509a6abdf74879e6cc54737b49"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/MLMultiArray+Extensions.swift",
+      "upstreamSHA256": "c92c5196cfed6cd7cc1b36743909050bab6ddf7c1f66fba492698278ca4bd688",
+      "vendoredSHA256": "c92c5196cfed6cd7cc1b36743909050bab6ddf7c1f66fba492698278ca4bd688"
+    },
+    {
+      "path": "Sources/FluidAudio/Shared/ZeroCopyFeatureProvider.swift",
+      "upstreamSHA256": "6995a2d3b2eb816e5cfb3e01b2596af0ed929c4ef71431ab69344b9a153a217c",
+      "vendoredSHA256": "6995a2d3b2eb816e5cfb3e01b2596af0ed929c4ef71431ab69344b9a153a217c"
+    }
+  ]
+}

@@ -17,7 +17,7 @@ struct LocalLectureSTTApp: App {
         let catalog = Self.makeCatalog(roots: roots)
         let repository = FileSessionRepository(roots: roots, diagnostics: diagnostics)
         let sources = ModelImportSources()
-        let models = FileModelRepository(sources: sources, validator: WhisperCppModelValidator(),
+        let models = FileModelRepository(sources: sources, validator: ProductModelValidator(),
                                          references: SessionModelReferenceChecker(roots: roots))
         let speechRecovery = FileSpeechRecoveryStore(roots: roots, makeEngine: { _ in
             try WhisperCppSTTEngine(repository: models)
@@ -102,6 +102,7 @@ struct LocalLectureSTTApp: App {
             catalog: catalog, activity: activity), player: SessionAudioPlayer(roots: roots, activity: activity),
             authority: authority, changed: { await coordinator.refreshItems() }, diagnostics: diagnostics,
             models: modelManagement, retranscriber: FileRetranscriptionService(roots: roots, activity: activity, transcripts: transcripts),
+            diarizer: FileSpeakerDiarizationService(roots: roots, activity: activity, backend: FluidSpeakerBackend(models: models)),
             makeModel: { try ProductionSpeechModel.make(repository: models, descriptor: $0) })
         _sessionDetail = StateObject(wrappedValue: detail)
         let lifetime = RecordingFinalizationCoordinator(recording: recordingCoordinator, finalization: finalization,

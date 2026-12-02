@@ -120,6 +120,30 @@ struct BenchmarkMain {
     }
     static func execute(_ args: [String]) async throws {
         guard let command = args.first else { throw STTEngineError(.invalidInput) }
+        if command == "speaker-probe", args.count == 6 {
+            guard let payloadPath = realpath(args[1], nil), let storeParent = realpath(url(args[2]).deletingLastPathComponent().path, nil) else { throw DiarizationFailure.modelUnavailable }
+            let payload = URL(fileURLWithPath: String(cString: payloadPath))
+            let store = URL(fileURLWithPath: String(cString: storeParent)).appendingPathComponent(url(args[2]).lastPathComponent)
+            free(payloadPath); free(storeParent)
+            let audio = url(args[3]), report = url(args[4])
+            let catalog = try JSONDecoder().decode(BundledModelCatalog.self, from: Data(contentsOf: url(args[5])))
+            guard let descriptor = catalog.entries.first(where: FluidSpeakerProfile.supports) else { throw DiarizationFailure.modelUnavailable }
+            let sources = ModelImportSources()
+            let source = await sources.register(payload, start: { true }, stop: {})
+            let repository = FileModelRepository(storeURL: { store }, sources: sources, validator: ProductModelValidator(),
+                references: NoSessionRoots(), catalogLoader: .init(load: { catalog }))
+            _ = try await repository.importPackage(from: source, descriptor: descriptor, origin: .suppliedLocal)
+            let file = try AVAudioFile(forReading: audio)
+            let duration = Int64((Double(file.length) / file.processingFormat.sampleRate * 1000).rounded())
+            let start = Date()
+            let turns = try await FluidSpeakerBackend(models: repository).analyze(audio: audio, durationMs: duration, model: descriptor)
+            let evidence: [String: Any] = ["durationMs": duration, "elapsedSeconds": Date().timeIntervalSince(start),
+                "engineVersion": descriptor.engine.version, "modelChecksum": descriptor.model.checksum,
+                "speakerCount": Set(turns.map(\.speaker)).count, "turnCount": turns.count,
+                "turns": turns.map { ["speaker": $0.speaker, "startMs": $0.startMs, "endMs": $0.endMs] as [String: Any] }]
+            try JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]).write(to: report, options: .withoutOverwriting)
+            return
+        }
         if command == "model-sandbox-probe" {
             try await ModelSandboxProbe.execute(Array(args.dropFirst()))
             return

@@ -466,3 +466,32 @@ Explicit checkbox selections also persist optional `explicitlySelectedSegmentIDs
 That canonical replacement record is the crash commit point. A failure before it leaves the old document authoritative; a failure after it leaves the new document authoritative and derived publication retryable. Idempotent apply preserves subsequent edits; any different current canonical hash before a first application rejects stale results. Journal and gap-ledger compaction recognize applied canonical documents and cannot restore old source segments. Text edits retain replacement provenance. Backup failure/symlinks never permit canonical replacement. Read-only healthy finalization remains read-only.
 
 The detail model refreshes current text after automatic full application, exposes explicit partial apply and read-only backup/version viewing, and keeps the existing text-only editor for current canonical text. Completion and application are distinct: if the process dies between completed-version persistence and automatic full apply, the saved result remains available for explicit application; inference does not restart. Once apply starts, quit joins the short mandatory save/publication operation. No full-run resume or backup-restore operation is added.
+
+## T29 offline speaker annotations
+
+`SpeakerDiarizing` is a library-free Codable/Sendable Application boundary.
+`FileSpeakerDiarizationService` holds the shared registry's exclusive offline-work
+claim (the same exclusion as retranscription), a root lease and pinned source
+identities through snapshotting, inference, publication and cleanup. The
+Infrastructure-only `SpeakerAudioBackend` seam supports deterministic failures;
+`FluidSpeakerBackend` uses an installed-model lease, verified private model copies,
+Core ML explicit initializers, and the pinned offline FluidAudio/VBx subset in
+`Packages/FluidDiarization`. Network/download/cache-purge convenience paths are
+absent. Upstream source checksums and the four local adaptations are recorded in
+`UPSTREAM.json`; app and CLI link the same package. Whisper remains the STT engine.
+
+`SpeakerAnalysis` stores independent `speakers-UUID.json` records with audio hash,
+model provenance, turns, per-analysis names and ID/time-keyed row overrides. No
+canonical transcript migration or file rewrite is required. Histories validate
+schema and source audio, preserve malformed/unfinished files, and select a
+completed version. An edit compares the expected record and current canonical
+row, then rechecks source identities around the atomic publication boundary.
+Current transcript rows are mapped by time; mixed and insufficient coverage are
+explicit. Replacement transcript IDs do not inherit old manual assignments.
+
+`SessionDetailViewModel` owns analysis/cancellation and annotation mutations through
+its existing app-lifetime auxiliary work contract. Worker cleanup completes before
+work admission reopens; failures retain attention across window cleanup. The
+model-management catalog includes both STT and speaker payloads, with separate
+selection filters. Session model-reference discovery includes all speaker-analysis
+versions and warns on unreadable files. [Acceptance](T29_ACCEPTANCE.md).

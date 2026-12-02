@@ -18,6 +18,10 @@ jobs:
           xcodebuild -version
           swift --version
           uname -m
+      - name: Verify pinned offline diarization sources
+        run: |
+          python3 -B tools/t29/verify_vendor.py
+          swift test --package-path Packages/FluidDiarization --scratch-path "$RUNNER_TEMP/t29-speaker-tests"
       - name: Build unsigned arm64 Debug app
         run: |
           xcodebuild \

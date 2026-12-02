@@ -1,18 +1,19 @@
 # Local Lecture STT Project Status
 
 - Status document version: 1.0
-- Last updated: 2026-11-30
+- Last updated: 2026-12-02
 - Specification baseline: `MVP_SPEC.md` 1.0, confirmed
 - Implementation plan: `IMPLEMENTATION_PLAN.md` 1.5
 
 ## Current position
 
-- Current milestone: M5 validation; T28 speech quality and full/partial retranscription are integrated into dev after review and repair. T27 readiness and STT recovery repairs remain partially integrated, while T27 as a whole remains incomplete. G3 remains passed; G1 remains unverified.
-- Next step: verify T28 recognition quality on the same lecture audio, and complete the deferred T27 long-duration, performance, offline and direct-distribution matrix when authorized. Physical G1 and T27 long-duration evidence remains unverified. [T28 acceptance/manual checks](docs/T28_ACCEPTANCE.md) · [Remaining validation](docs/T27_VALIDATION.md)
-- Latest completed Task: T28 vocabulary hints, recognition settings and full/partial retranscription, reviewed and squash-integrated under the user's post-review continuation instruction on 2026-11-30.
+- Current milestone: M5 validation; T28 speech quality/retranscription and T29 offline speaker diarization are integrated into dev after independent review and explicit integration authorization. T27 readiness and STT recovery repairs remain partially integrated, while T27 as a whole remains incomplete. G3 remains passed; G1 remains unverified.
+- Next step: manually verify T28 recognition quality and T29 speaker accuracy on lecture audio, and complete the deferred T27 long-duration, performance, offline and direct-distribution matrix when authorized. Physical G1 and T27 long-duration evidence remains unverified. [T28 manual checks](docs/T28_ACCEPTANCE.md) · [T29 manual checks](docs/T29_ACCEPTANCE.md#review-and-pending-physical-checks) · [Remaining validation](docs/T27_VALIDATION.md)
+- Latest completed Task: T29 offline speaker analysis, names and per-sentence assignments, independently reviewed at `9087e1c` and squash-integrated under the user's post-review instruction on 2026-12-02. Integration-commit validation is reported separately from source review.
 - Latest passed gate: G3 feature completeness, independently reviewed on 2026-11-25. G1 remains Unverified; no main promotion or release tag is authorized.
 - The recording app uses pinned whisper.cpp with verified non-quantized large-v3. After capture and speech settlement, it compacts the journal to canonical JSON, generates TXT/Markdown, and completes metadata/catalog publication. T18 segment order and times are preserved; healthy completed sessions verify on read-only roots, while missing/stale exports require repair. The single window now provides session rows, root selection, a validated model picker and model download/import/deletion management. Text-only editing is available through the repository API; active recording now has stable final/partial transcript presentation, scroll-follow controls and background progress; completed-session detail now provides playback/seek, text/title editing, derived regeneration, Finder reveal and confirmed Trash. [T23 acceptance](docs/T23_ACCEPTANCE.md). [Architecture](docs/ARCHITECTURE.md#t20-canonical-transcript-and-derived-files) · [Engine and model decision](docs/T16_ENGINE_MODEL_DECISION.md)
 - T28 adds pinned vocabulary/greedy or beam settings and manual full/range retranscription. Full success automatically applies; partial results require explicit application. Exact pre-application canonical backups preserve prior text/manual edits, while current canonical remains editable. Checked zero-duration endpoints and failure attention after window cleanup are covered by review regressions. Actual accuracy improvement requires lecture A/B evidence. [T28 architecture](docs/ARCHITECTURE.md#t28-speech-quality-range-retranscription-and-canonical-application)
+- T29 adds manual offline Community-1/Core ML speaker analysis using a separately installed pinned model. Versioned speaker files preserve audio and canonical text, retain names/manual assignments and allow older results to be selected. Cancellation joins workers and cleanup before releasing ownership. Actual lecture accuracy and long-analysis performance remain manual. [T29 architecture](docs/ARCHITECTURE.md#t29-offline-speaker-annotations)
 
 ## Repository state at this handoff
 
@@ -20,7 +21,9 @@
 - GitHub default branch: `main`
 - Approved T27 partial-integration source on `task/t27-validation-readiness`: `76a952334a513ae2a489582fd476cace2d4201a5`. Candidate validation passed 662 XCTest and 18 Python/process tests; [exact-source CI](https://github.com/tjdals-dbs/local-lecture-stt/actions/runs/46356910554) passed. Independent re-review passed 114 focused tests, including both original cancellation-order counterexamples. [Scope and evidence](docs/T27_STT_RECOVERY.md#2026-11-30-authorized-partial-dev-integration)
 - Approved T28 source: `27e7060be3accb0c1ec2b63c1251037704c06c9a` on `task/t28-transcription-quality`; source build/test, 694 XCTest, 18 Python/process tests, 60 repeated cleanup regressions and [exact-source CI](https://github.com/tjdals-dbs/local-lecture-stt/actions/runs/46433997807) passed. Independent review found two gaps in `ea8429b`; their repairs passed a separate read-only re-review in this coordinator session. [Evidence](docs/T28_ACCEPTANCE.md#independent-review-repairs-2026-11-30)
-- T28 `dev` integration base: `bdeaf7adc26634404a4fbdc953c7fa2265549ab9` (reviewed T27 partial integration). The final delivery records the resulting dev SHA, committed-dev validation and exact-commit CI; source CI is not a substitute. Only the T28 task branch is eligible for cleanup after those checks. The T27 task branch remains for deferred validation.
+- T28 was integrated as `a2056762224843a84974598a8b1f43773cb80a56`; its task branch was cleaned up after verification. [Historical integration evidence](docs/T28_ACCEPTANCE.md#authorized-dev-integration)
+- Approved T29 source: `9087e1c3a28225266185893af7feeb5a4461dc71` on `task/t29-offline-speaker-diarization`; [exact-source CI](https://github.com/tjdals-dbs/local-lecture-stt/actions/runs/46637097386) and separate review passed 714 app tests, 3 engine package tests, actual Core ML cancellation at three times and network-denied synthetic inference. [Review and integration evidence](docs/T29_ACCEPTANCE.md#authorized-dev-integration)
+- T29 integration base: `a2056762224843a84974598a8b1f43773cb80a56`. The final delivery records the resulting dev SHA and its build/tests/exact-commit CI. Only the T29 branch is eligible for cleanup after those checks. The T27 task branch remains for deferred validation.
 - `main` and `origin/main`: preserved at the verified T01 baseline `38e126f92ac823d29306ea8c1f7703f7060a5818`
 - `main` policy: only buildable and runnable verified versions
 - `dev` policy: integration branch for completed Tasks; the user explicitly authorized reviewed T27 repairs as a partial integration without Task completion on 2026-11-30.
@@ -65,11 +68,12 @@ The actual Git status and remote state must be rechecked at the start of every t
 | T25 integrated errors and local diagnostics | Complete on dev through the authorized continuous implementation/review/integration cycle. | Approved source passed 607 XCTest, 160 repeated T25 executions, SwiftPM/Python/Release checks and exact-source CI. Cause/action/recovery messages, bounded private logs, safe export/delete and recording isolation are covered. [Acceptance](docs/T25_ACCEPTANCE.md) |
 | T26 fault injection and recovery validation | Complete on dev through the authorized continuous review/integration cycle. | Actual SIGKILL at all eight persisted checkpoints and export/canonical/atomic boundaries, fresh-process idempotency, original preservation, catalog/Markdown rebuild and real-worker closed-window termination. Candidate: 624 XCTest and repeated process runs; independent review: 80 XCTest and 8 process tests. [Acceptance, measurements and manual limits](docs/T26_ACCEPTANCE.md). |
 | T28 speech quality and full/partial retranscription | Complete on dev after review, repairs and post-review integration authorization. T27/G1 physical gates remain unverified. | Reviewed source: 694 XCTest, 60 repeated cleanup regressions, 18 Python/process tests, CLI/Release/Sandbox and exact-source CI. Separate partial apply, full automatic apply, exact original/manual-edit backups, lifecycle failure attention and explicit zero-duration endpoint selection are verified. Committed-dev validation is reported separately. [Acceptance](docs/T28_ACCEPTANCE.md). |
+| T29 offline speaker diarization | Complete on dev after independent review and post-review integration authorization. G1/T27 physical gates remain unverified. | Reviewed source: 714 app tests + 3 engine package tests, offline real-model synthetic analysis, three actual cancellation/cleanup checks and exact-source CI. Speaker names, sentence assignments, prior result selection and canonical audio/text preservation are verified. Committed-dev checks are reported separately. [Acceptance](docs/T29_ACCEPTANCE.md#authorized-dev-integration). |
 | Session and context strategy | Confirmed | One Task per implementation session; coordinator session retained |
 
 ## Implementation Task status
 
-Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26, G3 feature review, and the separately requested T28 extension. T27 readiness and STT recovery repairs are partially integrated, but the T27 completion checkbox remains unchecked. G1 and T27 long-duration physical validation remain **Unverified**. G2 passed on 2026-11-15; G3 passed on 2026-11-25; G4 remains pending.
+Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26, G3 feature review, and the separately requested T28/T29 extensions. T27 readiness and STT recovery repairs are partially integrated, but the T27 completion checkbox remains unchecked. G1 and T27 long-duration physical validation remain **Unverified**. G2 passed on 2026-11-15; G3 passed on 2026-11-25; G4 remains pending.
 
 ## Gate status
 
@@ -82,6 +86,8 @@ Section 9 of `IMPLEMENTATION_PLAN.md` records completion through T26, G3 feature
 | G4 MVP complete | Pending | `v0.1.0` |
 
 ## Confirmed workflow decisions
+
+- T29 integration authorization (2026-12-02): after the separate read-only review of `9087e1c`, the user instructed this session to execute integration. Squash into current dev, update status/checklist, run committed-dev build/tests and exact-commit CI, then remove only the T29 task branch. Keep G1/T27 long physical tests unverified, T27 incomplete with its branch retained, and main/G4 unchanged. No subsequent feature task is authorized.
 
 - T27 partial integration authorization (2026-11-30): after independent re-review, the user authorized squash integration of `76a9523` and committed-dev build/tests/CI only. This supersedes the earlier no-dev-integration restriction for the reviewed repairs. It does not authorize whole-T27 completion, gate promotion, release or main changes. Retain the T27 task branch and unchecked checklist; G1 and physical long-duration tests remain unverified.
 

@@ -1049,3 +1049,61 @@ The new recording form accepts short vocabulary hints and a standard/accuracy de
 **전사 버전** selects current editable original, read-only results, or pre-application backups. The pencil edits current text while preserving timestamps and that segment's initial text; it works after applying a retranscription too. **재전사 결과 위치** reveals result JSON and adjacent TXT/MD. Failed/cancelled inference preserves original and progress JSON; a fresh run starts over. If canonical application succeeded but export publication failed, choose current original and **문서 다시 생성**. Failed automatic application before the canonical commit leaves a completed saved result available for explicit retry. No automatic inference resumes after restart.
 
 Run `TranscriptionQualityTests` for real synthetic AAC decoding, separate-version storage, model references, overlap reconciliation, cancellation, write faults and UI/store/lifecycle wiring. The live-hint and gap-repair regression names, exact full command and manual same-audio comparison procedure are in [T28 acceptance](T28_ACCEPTANCE.md). The actual accuracy/latency effect of beam search and hints remains a manual comparison, not a synthetic-test conclusion. G1/T27 physical checks remain unverified.
+
+## T29 speaker diarization validation
+
+The app requires no Python runtime. Its additional engine is a local, pinned
+Swift/C++ package at `Packages/FluidDiarization`; source, licenses and checksums are
+committed, model weights are not. Run `swift test --package-path
+Packages/FluidDiarization --scratch-path /private/tmp/stt-t29-fluid-tests` for
+conversion cancellation/cleanup regressions. No additional remote package resolution is
+needed. Run `python3 -B tools/t29/verify_vendor.py` before build; CI runs it too.
+The Release product check now verifies the unchanged T16 STT catalog subset plus
+the exact full current catalog, offline speaker symbols and bundled notices.
+
+Focused command (change temporary output names when repeating):
+
+```sh
+xcodebuild -project LocalLectureSTT.xcodeproj -scheme LocalLectureSTT \
+  -configuration Debug -destination 'platform=macOS,arch=arm64' \
+  -derivedDataPath /private/tmp/stt-t27-review-8b3a1d8/DerivedData \
+  -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+  -parallel-testing-enabled NO -only-testing:LocalLectureSTTTests/SpeakerDiarizationTests \
+  CODE_SIGNING_ALLOWED=NO build test
+```
+
+Full suite uses the same command without `-only-testing`, plus
+`-resultBundlePath /private/tmp/stt-t29-final-full.xcresult
+-test-timeouts-enabled YES -default-test-execution-time-allowance 60`.
+SwiftPM developer build: `swift build --scratch-path
+/private/tmp/stt-t27-cancellation-repair/CLI --disable-automatic-resolution`.
+The existing T16 unittest, T27 validation/model-sandbox and T26 process recovery
+commands remain required. Build an ad-hoc local app with
+`bash tools/t27/prepare_local_app.sh NEW_OUTPUT_DIRECTORY DERIVED_DATA_DIRECTORY`;
+that script verifies signature, entitlements, minOS 15 and product linkage.
+
+Model setup: **모델 관리** exposes pinned `community-1-offline`, 21,626,800 bytes.
+Download explicitly, or choose a folder containing all catalog-listed model and
+license files. Use its catalog entry's folder selector for a raw payload without
+an installation manifest. The original folder and existing models are preserved.
+After installation, inference uses only private verified local copies. The known
+macOS `/var`/`/tmp` aliases are canonicalized with `realpath` before the model-store
+component walker; Foundation URL normalization alone is insufficient.
+
+For a developer smoke (not a lecture accuracy benchmark), the CLI accepts:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' \
+  /private/tmp/stt-t27-cancellation-repair/CLI/debug/stt-benchmark speaker-probe \
+  /private/tmp/stt-t29-model/payload /private/tmp/stt-t29-smoke/store-v2 \
+  /private/tmp/stt-t29-smoke/two-speakers.wav \
+  /private/tmp/stt-t29-smoke/two-speakers-offline-v2.json \
+  /Users/andyoon/stt/LocalLectureSTT/Resources/model-catalog.json
+```
+
+All paths are explicit and the report must not already exist. The probe uses the
+real import repository, ProductModelValidator and FluidSpeakerBackend. Prepare
+synthetic speech with installed macOS `say` voices, convert to mono 16 kHz PCM
+with `afconvert`, then join voices with silence using Python's `wave` module.
+Never commit these recordings, model weights, model store or generated reports.
+See [T29 acceptance and manual procedure](T29_ACCEPTANCE.md).

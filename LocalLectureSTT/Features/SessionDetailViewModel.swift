@@ -27,6 +27,28 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     @Published private(set) var retranscribing = false
     @Published private(set) var currentRun: RetranscriptionRun?
     @Published private(set) var unreadableRuns: [String] = []
+    @Published private(set) var speakerHistory = SpeakerAnalysisHistory()
+    @Published private(set) var diarizing = false
+    @Published var selectedSpeakerAnalysisID: UUID?
+    @Published var selectedSpeakerModelKey: InstalledModelKey?
+    private let diarizer: (any SpeakerDiarizing)?
+    var speakerAnalysis: SpeakerAnalysis? { speakerHistory.analyses.first { $0.id == selectedSpeakerAnalysisID && $0.state == .complete } }
+    var speakerModel: ModelPackageDescriptor? {
+        models?.speakerChoices.first { $0.key == selectedSpeakerModelKey } ?? models?.speakerChoices.first
+    }
+    var canDiarize: Bool {
+        canEdit && document?.availableFiles.contains(.audio) == true && diarizer != nil && speakerModel != nil &&
+        models?.inventoryIsCurrent == true && models?.busy == false && models?.recordingLocked == false
+    }
+    var showsSpeakers: Bool { selectedRunID == nil && selectedBackupID == nil && speakerAnalysis != nil }
+    func speakerLabel(_ segment: TranscriptSegment) -> String {
+        guard let analysis = speakerAnalysis else { return "미확인" }
+        switch analysis.label(for: segment) {
+        case .speaker(let id): return analysis.speakers.first { $0.id == id }?.name ?? "미확인"
+        case .multiple: return "여러 화자"
+        case .unknown: return "미확인"
+        }
+    }
     let models: ModelManagementViewModel?
     private let retranscriber: (any Retranscribing)?
     private let makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)?
@@ -101,9 +123,10 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
          authority: LifecycleWorkAuthority? = nil, changed: @escaping @MainActor () async -> Void = {},
          diagnostics: any DiagnosticRecording = NoopDiagnosticRecorder(),
          models: ModelManagementViewModel? = nil, retranscriber: (any Retranscribing)? = nil,
+         diarizer: (any SpeakerDiarizing)? = nil,
          makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)? = nil) {
         self.store = store; self.player = player; self.authority = authority; self.changed = changed
-        self.diagnostics = diagnostics
+        self.diagnostics = diagnostics; self.diarizer = diarizer
         self.models = models; self.retranscriber = retranscriber; self.makeModel = makeModel
         modelObservation = models?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
@@ -138,6 +161,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         startObserving()
         await perform {
             await self.player.close()
+            self.speakerHistory = .init(); self.selectedSpeakerAnalysisID = nil
             self.playback = .init(); self.item = item; self.document = nil; self.deletion = nil
             guard let location = self.location else { return }
             self.document = try await self.store.load(location)
@@ -249,9 +273,43 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         }
     }
     private func readRuns(_ location: SessionLocation) async throws {
-        guard let retranscriber else { return }
-        let history = try await retranscriber.history(at: location)
-        runs = history.runs; unreadableRuns = history.unreadable; backups = history.backups
+        if let retranscriber {
+            let history = try await retranscriber.history(at: location)
+            runs = history.runs; unreadableRuns = history.unreadable; backups = history.backups
+        }
+        if let diarizer {
+            speakerHistory = try await diarizer.history(at: location)
+            if !speakerHistory.analyses.contains(where: { $0.id == selectedSpeakerAnalysisID && $0.state == .complete }) {
+                selectedSpeakerAnalysisID = speakerHistory.analyses.first { $0.state == .complete }?.id
+            }
+        }
+    }
+    func startDiarization() async {
+        guard canDiarize, let location, let model = speakerModel, let diarizer else { return }
+        diarizing = true
+        defer { diarizing = false }
+        await perform {
+            await self.player.close(); self.playback = .init()
+            try Task.checkCancellation()
+            let result = try await diarizer.analyze(at: location, model: model)
+            try await self.readRuns(location)
+            if result.state == .complete { self.selectedSpeakerAnalysisID = result.id }
+            self.attention = result.state == .failed
+            switch result.state {
+            case .complete: self.message = result.speakers.isEmpty ? "분석을 마쳤습니다. 감지된 화자가 없습니다." : "화자 분석을 저장했습니다. 이름과 문장별 화자를 수정할 수 있습니다."
+            case .cancelled: self.message = "화자 분석을 취소했습니다. 원문과 이전 분석은 유지됩니다."
+            default: self.message = "화자 분석에 실패했습니다. 모델 상태를 확인하고 다시 실행하세요. 원문과 이전 분석은 유지됩니다. (\(result.failure?.rawValue ?? "inference"))"
+            }
+        }
+    }
+    func cancelDiarization() { if diarizing { operation?.cancel() } }
+    func changeSpeaker(_ edit: SpeakerAnalysisEdit) async {
+        guard canEdit, let location, let expected = speakerAnalysis, let diarizer else { return }
+        await perform {
+            await self.player.close(); self.playback = .init()
+            _ = try await diarizer.edit(at: location, expected: expected, change: edit)
+            try await self.readRuns(location)
+        }
     }
     func startRetranscription() async {
         guard canRetranscribe, let location, let descriptor = models?.selectedDescriptor,
@@ -307,6 +365,10 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         publishWork()
         let task = Task { @MainActor in
             do { try await body() }
+            catch where self.diarizing && error is CancellationError {
+                self.message = "화자 분석을 취소했습니다. 원문과 이전 분석은 유지됩니다."
+                self.attention = false
+            }
             catch where self.retranscribing && (error is CancellationError || (error as? STTEngineError)?.code == .cancelled || (error as? AudioFinalizationCode) == .cancelled) {
                 self.message = "재전사를 취소했습니다. 원문과 이미 저장된 결과는 유지됩니다."
                 self.attention = false
@@ -341,7 +403,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     func quiesce() async {
         guard currentWork().active else { return }
         quiescing = true; publishWork()
-        cancelRetranscription()
+        cancelRetranscription(); cancelDiarization()
         await operation?.value
         if hasDraft { await save(duringQuiesce: true) }
         await player.close(); playback = .init()
