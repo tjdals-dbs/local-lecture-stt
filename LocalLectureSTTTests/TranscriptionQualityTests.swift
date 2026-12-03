@@ -208,8 +208,14 @@ extension TranscriptionQualityTests {
         await models.refresh()
         let engine = try QualityEngine(), pinned = try qualityModel(engine)
         let service = FileRetranscriptionService(roots: f.audio.roots, activity: f.activity, transcripts: f.transcripts)
-        let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), models: models, retranscriber: service, makeModel: { _ in pinned })
+        let bookmarks = BookmarkViewModel(store: FileSessionBookmarkStore(roots: f.audio.roots, activity: f.activity), access: .savedSession)
+        let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), models: models, retranscriber: service, bookmarks: bookmarks, makeModel: { _ in pinned })
         _ = await vm.select(try await f.catalog.orderedItems()[0])
+        await vm.addBookmark()
+        let bookmark = try XCTUnwrap(bookmarks.entries.first)
+        bookmarks.edit(bookmark); bookmarks.kind = .question; bookmarks.note = "부분/전체 전사 후에도 보존"
+        await bookmarks.save()
+        let bookmarkBytes = try Data(contentsOf: f.audio.url("bookmarks.json"))
         vm.retranscriptionLanguage = .korean
         vm.toggleSegment(vm.displayedSegments[0]); vm.toggleSegment(vm.displayedSegments[1])
         XCTAssertTrue(vm.partialRetranscription); XCTAssertEqual(vm.requestedSelection?.effective, try .init(0, 1500))
@@ -234,6 +240,9 @@ extension TranscriptionQualityTests {
         vm.selectedBackupID = nil; XCTAssertTrue(vm.canEdit)
         let reopened = SessionDetailViewModel(store: f.store, player: QualityPlayback(), retranscriber: service)
         _ = await reopened.select(try await f.catalog.orderedItems()[0])
+        XCTAssertEqual(try Data(contentsOf: f.audio.url("bookmarks.json")), bookmarkBytes)
+        let reread = try await FileSessionBookmarkStore(roots: f.audio.roots, activity: f.activity).load(at: f.audio.location)
+        XCTAssertEqual(reread.entries, bookmarks.entries)
         XCTAssertEqual(reopened.backups.count, 2); XCTAssertEqual(reopened.document?.transcript, vm.document?.transcript)
     }
 

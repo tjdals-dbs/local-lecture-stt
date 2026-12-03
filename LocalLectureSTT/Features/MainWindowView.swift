@@ -29,10 +29,10 @@ struct MainWindowView: View {
                         destination = "recording"; selectedSession = nil
                         if recording.actions.canReset { Task { await recording.beginAnotherRecording() } }
                     }.accessibilityIdentifier("show-recording")
-                        .disabled(detail.busy || detail.hasDraft)
+                        .disabled(detail.busy || detail.hasDraft || recording.hasBookmarkWork)
                     if recording.models?.recordingLocked != true, recording.models != nil {
                         Button("모델 관리") { destination = "models"; selectedSession = nil }
-                            .disabled(detail.busy || detail.hasDraft)
+                            .disabled(detail.busy || detail.hasDraft || recording.hasBookmarkWork)
                             .accessibilityIdentifier("show-model-management")
                     }
                     Section("녹음 세션") {
@@ -44,7 +44,7 @@ struct MainWindowView: View {
                                 }
                             } label: { SessionListRow(item: item) }
                             .buttonStyle(.plain)
-                            .disabled(detail.busy || detail.hasDraft || recording.models?.recordingLocked == true)
+                            .disabled(detail.busy || detail.hasDraft || recording.hasBookmarkWork || recording.models?.recordingLocked == true)
                             .listRowBackground(selectedSession == item.sessionID ? Color.accentColor.opacity(0.15) : Color.clear)
                         }
                     }
@@ -65,7 +65,7 @@ struct MainWindowView: View {
                         Label(activity, systemImage: "waveform.badge.magnifyingglass").font(.caption)
                     }
                     .padding(.horizontal, 12).padding(.bottom, 12)
-                    .disabled(detail.busy || detail.hasDraft)
+                    .disabled(detail.busy || detail.hasDraft || recording.hasBookmarkWork)
                     .accessibilityIdentifier("background-work-status")
                 }
             }.navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 360)

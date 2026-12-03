@@ -98,11 +98,15 @@ struct LocalLectureSTTApp: App {
             activity: activity, authority: authority
         )
         let coordinator = CatalogStartupCoordinator(catalog: catalog, recovery: recovery, diagnostics: diagnostics)
+        let bookmarkStore = FileSessionBookmarkStore(roots: roots, activity: activity)
+        let liveBookmarks = BookmarkViewModel(store: bookmarkStore, access: .live, authority: authority, diagnostics: diagnostics)
+        let detailBookmarks = BookmarkViewModel(store: bookmarkStore, access: .savedSession, authority: authority, diagnostics: diagnostics)
         let detail = SessionDetailViewModel(store: FileSessionDetailStore(roots: roots, transcripts: transcripts,
             catalog: catalog, activity: activity), player: SessionAudioPlayer(roots: roots, activity: activity),
             authority: authority, changed: { await coordinator.refreshItems() }, diagnostics: diagnostics,
             models: modelManagement, retranscriber: FileRetranscriptionService(roots: roots, activity: activity, transcripts: transcripts),
             diarizer: FileSpeakerDiarizationService(roots: roots, activity: activity, backend: FluidSpeakerBackend(models: models)),
+            bookmarks: detailBookmarks,
             makeModel: { try ProductionSpeechModel.make(repository: models, descriptor: $0) })
         _sessionDetail = StateObject(wrappedValue: detail)
         let lifetime = RecordingFinalizationCoordinator(recording: recordingCoordinator, finalization: finalization,
@@ -110,7 +114,7 @@ struct LocalLectureSTTApp: App {
         _catalogStartup = StateObject(wrappedValue: coordinator)
         _recording = StateObject(wrappedValue: RecordingSessionViewModel(
             coordinator: lifetime, finalization: finalization, sessionActivity: activity, modelName: ProductionSpeechModel.displayName, models: modelManagement,
-            microphonePreview: microphonePreview
+            microphonePreview: microphonePreview, bookmarks: liveBookmarks
         ))
         _storageRoots = StateObject(wrappedValue: StorageRootViewModel(
             controller: roots,
@@ -118,7 +122,7 @@ struct LocalLectureSTTApp: App {
             onRootChanged: { coordinator.refreshAfterRootChange() }, diagnostics: diagnostics
         ))
         lifecycleDelegate.configure(recording: lifetime, finalization: finalization, recovery: recovery, authority: authority,
-                                    auxiliary: LifecycleAuxiliaryGroup([modelManagement, microphonePreview, detail, diagnosticSettings]))
+                                    auxiliary: LifecycleAuxiliaryGroup([modelManagement, microphonePreview, detail, diagnosticSettings, liveBookmarks, detailBookmarks]))
     }
 
     var body: some Scene {

@@ -50,6 +50,9 @@ struct RecordingSessionView: View {
                 IssueNoticeView(issue: issue)
                     .accessibilityIdentifier(issue.code == .noInput ? "recording-no-input-warning" : "recording-issue-\(issue.code.rawValue)")
             }
+            if !activityOnly, viewModel.snapshot.bookmarkLocation != nil, let bookmarks = viewModel.bookmarks {
+                BookmarkControls(model: bookmarks, canAdd: viewModel.canAddBookmark, add: { await viewModel.addBookmark() })
+            }
             if viewModel.snapshot.speech.phase != .idle {
                 LiveTranscriptView(presentation: viewModel.transcript).equatable()
             }

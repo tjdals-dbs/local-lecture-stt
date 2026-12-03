@@ -187,6 +187,9 @@ actor RecordingFinalizationCoordinator: RecordingSessionCoordinating {
     }
     func snapshots() async -> AsyncStream<RecordingSessionSnapshot> { await recording.snapshots() }
     func currentSnapshot() async -> RecordingSessionSnapshot { await recording.currentSnapshot() }
+    func bookmarkPoint(expectedSessionID: SessionID) async throws -> RecordingBookmarkPoint {
+        try await recording.bookmarkPoint(expectedSessionID: expectedSessionID)
+    }
     func refreshPermissionStatus() async { await recording.refreshPermissionStatus() }
     func start(_ configuration: RecordingStartConfiguration) async throws -> RecordingSessionSnapshot {
         // This is deliberately only the bounded filesystem-discovery gate; it

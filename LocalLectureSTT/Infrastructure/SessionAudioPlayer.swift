@@ -69,7 +69,7 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
         try check(token)
         publish(.init(phase: .loading))
         do {
-            guard let nextClaim = await activity.claimUserOperation(at: location) else { throw SessionDetailFailure.busy }
+            guard let nextClaim = await activity.claimPlayback(at: location) else { throw SessionDetailFailure.busy }
             guard generation == token, !Task.isCancelled else {
                 await activity.release(nextClaim); throw SessionDetailFailure.cancelled
             }

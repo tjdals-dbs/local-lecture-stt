@@ -184,6 +184,7 @@ struct RecordingSessionSnapshot: Sendable, Equatable {
     let canReset: Bool
     var speech: LiveSTTSnapshot = .idle
     var pauseTransitionInFlight = false
+    var bookmarkLocation: SessionLocation? = nil
     var canPause: Bool { phase == .recording && canStop && !pauseTransitionInFlight }
     var canResume: Bool { phase == .paused && canStop && !pauseTransitionInFlight }
 
@@ -225,6 +226,7 @@ enum RecordingSessionResult: Sendable, Equatable {
 protocol RecordingSessionCoordinating: Sendable {
     func snapshots() async -> AsyncStream<RecordingSessionSnapshot>
     func currentSnapshot() async -> RecordingSessionSnapshot
+    func bookmarkPoint(expectedSessionID: SessionID) async throws -> RecordingBookmarkPoint
     func refreshPermissionStatus() async
     func start(_ configuration: RecordingStartConfiguration) async throws -> RecordingSessionSnapshot
     func pause() async throws
@@ -241,6 +243,7 @@ protocol RecordingSessionCoordinating: Sendable {
 }
 
 extension RecordingSessionCoordinating {
+    func bookmarkPoint(expectedSessionID: SessionID) async throws -> RecordingBookmarkPoint { throw BookmarkFailure.unavailable }
     func pause() async throws { throw RecordingSessionFailure.busy }
     func resume() async throws { throw RecordingSessionFailure.busy }
     func essentialSaveEvidence() async -> EssentialTerminationSaveResult? { nil }
@@ -283,6 +286,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
         var primaryPumpDrainAuthorized = false
         var primaryPumpStartWaiters: [CheckedContinuation<Bool, Never>] = []
         var appendedChunks: UInt64 = 0
+        var appendedMediaSeconds: Double = 0
         var pumpEnded = false
         var cutoffWaiters: [(UInt64, CheckedContinuation<Bool, Never>)] = []
         var isPaused = false
@@ -357,6 +361,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
     private var diagnosticSession: SessionID?
     private var snapshotContinuations: [UUID: AsyncStream<RecordingSessionSnapshot>.Continuation] = [:]
     private var lastResult: RecordingSessionResult?
+    private var bookmarkLocation: SessionLocation?
     private var interruptedWakeLocation: SessionLocation?
     private var interruptedWakePosition: UInt64 = 0
     private var systemWakeRecorded = false
@@ -415,6 +420,14 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
     }
 
     func currentSnapshot() -> RecordingSessionSnapshot { snapshot }
+    func bookmarkPoint(expectedSessionID: SessionID) async throws -> RecordingBookmarkPoint {
+        guard let session = active, session.location.sessionID == expectedSessionID,
+              session.startedDurably, !session.expectedStop, session.firstFailure == nil,
+              [.recording, .paused].contains(snapshot.phase), pauseTransition == nil else { throw BookmarkFailure.unavailable }
+        let value = session.appendedMediaSeconds * 1_000
+        guard value.isFinite, value >= 0, value < Double(Int64.max) else { throw BookmarkFailure.invalidPosition }
+        return .init(location: session.location, positionMs: Int64(value.rounded()))
+    }
     func essentialSaveEvidence() async -> EssentialTerminationSaveResult? { saveEvidence }
 
     func refreshPermissionStatus() async {
@@ -775,6 +788,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
                 recorder: recorders.makeRecorder(),
                 metadata: preparing
             )
+            bookmarkLocation = location
             // From this point settlement owns release (or T08 hand-off).
             reservation = nil
             snapshot = RecordingSessionSnapshot(
@@ -1437,6 +1451,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
                 }
                 guard active?.token == token else { return .failed(.cancelled) }
                 active?.appendedChunks += 1
+                active?.appendedMediaSeconds += Double(chunk.frameCount) / chunk.format.sampleRate
                 resolveCutoffWaiters(token: token)
             }
             guard active?.token == token else { return .failed(.cancelled) }
@@ -1728,6 +1743,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
         if snapshot.sessionID != nil, [.securedAwaitingFinalization, .interrupted, .error].contains(snapshot.phase) {
             snapshot = replacingSnapshot(canReset: pauseTransition == nil && (speechSnapshot.phase == .idle || speechSnapshot.cleanupComplete))
         }
+        snapshot.bookmarkLocation = bookmarkLocation?.sessionID == snapshot.sessionID ? bookmarkLocation : nil
         snapshot.pauseTransitionInFlight = pauseTransition != nil
         snapshot.speech = speechSnapshot
         if diagnosticSession != snapshot.sessionID {

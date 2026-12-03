@@ -366,7 +366,7 @@ struct SessionActivityReservation: Sendable, Equatable {
 }
 
 actor SessionActivityRegistry {
-    private enum Owner { case recordingCreation, recordingOrFinalization, recovery, userOperation, retranscription }
+    private enum Owner { case recordingCreation, recordingOrFinalization, recovery, userOperation, retranscription, playback, annotation }
     private struct Entry { let rootID: StorageRootID; var locationKey: String?; let owner: Owner }
     private var entries: [UUID: Entry] = [:]
 
@@ -420,6 +420,25 @@ actor SessionActivityRegistry {
 
     func claimUserOperation(at location: SessionLocation) -> SessionActivityReservation? {
         claim(at: location, owner: .userOperation)
+    }
+
+    func claimPlayback(at location: SessionLocation) -> SessionActivityReservation? {
+        claim(at: location, owner: .playback)
+    }
+
+    /// Sidecar writes coexist with playback or this session's live recorder,
+    /// but block Trash, recovery and other annotation writers until publication.
+    func claimAnnotation(at location: SessionLocation, allowRecording: Bool) -> SessionActivityReservation? {
+        guard !entries.values.contains(where: { entry in
+            guard entry.rootID == location.rootID, entry.locationKey == nil || entry.locationKey == key(location) else { return false }
+            if entry.owner == .playback { return false }
+            if allowRecording, entry.locationKey == key(location),
+               entry.owner == .recordingCreation || entry.owner == .recordingOrFinalization { return false }
+            return true
+        }) else { return nil }
+        let value = SessionActivityReservation(id: UUID(), rootID: location.rootID)
+        entries[value.id] = .init(rootID: location.rootID, locationKey: key(location), owner: .annotation)
+        return value
     }
 
     private func claim(at location: SessionLocation, owner: Owner) -> SessionActivityReservation? {

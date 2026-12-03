@@ -22,6 +22,11 @@ struct SessionDetailView: View {
                     Button("다시 읽기") { Task { await model.refresh() } }.disabled(model.busy || model.hasDraft)
                 }.font(.caption).foregroundStyle(.secondary)
                 if model.document?.availableFiles.contains(.audio) == true { audioControls }
+                if let bookmarks = model.bookmarks {
+                    BookmarkControls(model: bookmarks, canAdd: model.canAddBookmark,
+                        add: { await model.addBookmark() }, durationMs: model.document?.metadata?.activeDurationMs.rawValue,
+                        play: { await model.playBookmark($0) }, allowsChanges: model.canManageBookmarks)
+                }
                 if let recovery = model.document?.speechRecovery {
                     if model.document?.transcript?.replacements != nil {
                         Text("아래는 녹음 당시 누락 기록입니다. 이후 재전사 적용 이력과 별도로 보존합니다.").font(.caption)
@@ -46,7 +51,7 @@ struct SessionDetailView: View {
                 }.font(.caption)
                 retranscriptionControls
                 SpeakerAnalysisView(model: model)
-                if model.hasDraft { editor }
+                if model.hasTextDraft { editor }
                 if let document = model.document {
                     if !document.editable {
                         Text("마무리 완료와 파일 상태를 확인한 뒤 텍스트를 수정할 수 있습니다.").font(.caption).foregroundStyle(.secondary)

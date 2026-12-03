@@ -53,6 +53,8 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     private let retranscriber: (any Retranscribing)?
     private let makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)?
     private var modelObservation: AnyCancellable?
+    let bookmarks: BookmarkViewModel?
+    private var bookmarkObservation: AnyCancellable?
     var selectedRun: RetranscriptionRun? { runs.first { $0.id == selectedRunID } }
     var selectedBackup: TranscriptBackup? { backups.first { $0.id == selectedBackupID } }
     var displayedSegments: [TranscriptSegment] { selectedBackup?.document.segments ?? selectedRun?.segments ?? document?.transcript?.segments ?? [] }
@@ -124,11 +126,14 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
          diagnostics: any DiagnosticRecording = NoopDiagnosticRecorder(),
          models: ModelManagementViewModel? = nil, retranscriber: (any Retranscribing)? = nil,
          diarizer: (any SpeakerDiarizing)? = nil,
+         bookmarks: BookmarkViewModel? = nil,
          makeModel: (@Sendable (ModelPackageDescriptor) throws -> RecordingSpeechModel)? = nil) {
         self.store = store; self.player = player; self.authority = authority; self.changed = changed
         self.diagnostics = diagnostics; self.diarizer = diarizer
+        self.bookmarks = bookmarks
         self.models = models; self.retranscriber = retranscriber; self.makeModel = makeModel
         modelObservation = models?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        bookmarkObservation = bookmarks?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
     static var preview: SessionDetailViewModel {
         .init(store: UnavailableSessionDetailStore(), player: UnavailableSessionPlayback())
@@ -136,7 +141,8 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     var location: SessionLocation? {
         item.map { .init(rootID: $0.rootID, sessionID: $0.sessionID, folderName: $0.folderName) }
     }
-    var hasDraft: Bool { editingSegment != nil || editingTitle }
+    var hasTextDraft: Bool { editingSegment != nil || editingTitle }
+    var hasDraft: Bool { hasTextDraft || bookmarks?.blocksNavigation == true }
     var canEdit: Bool { document?.editable == true && !busy && !quiescing && !hasDraft && selectedRunID == nil && selectedBackupID == nil }
     func startObserving() {
         guard playbackObservation == nil else { return }
@@ -164,6 +170,10 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             self.speakerHistory = .init(); self.selectedSpeakerAnalysisID = nil
             self.playback = .init(); self.item = item; self.document = nil; self.deletion = nil
             guard let location = self.location else { return }
+            // Retarget the independent sidecar even when transcript/history
+            // loading fails; never display/edit the previous session's notes.
+            if self.bookmarks?.location == location { await self.bookmarks?.reload() }
+            else { await self.bookmarks?.open(location) }
             self.document = try await self.store.load(location)
             self.selectedRunID = nil; self.selectedBackupID = nil; self.currentRun = nil; self.runs = []; self.unreadableRuns = []; self.backups = []
             self.partialRetranscription = false; self.selectedSegments = []; self.rangeStart = "0"
@@ -204,7 +214,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         }
     }
     func save(duringQuiesce: Bool = false) async {
-        guard let location, hasDraft else { return }
+        guard let location, hasTextDraft else { return }
         let segment = editingSegment; let text = draft
         let title = document?.metadata?.title
         await perform(duringQuiesce: duringQuiesce) {
@@ -247,6 +257,25 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             try await self.player.seek(to: milliseconds)
         }
     }
+    var canManageBookmarks: Bool {
+        !busy && !quiescing && !hasTextDraft &&
+        document?.metadata.map { [.completed, .interrupted].contains($0.status) } == true
+    }
+    var canAddBookmark: Bool { canManageBookmarks && document?.availableFiles.contains(.audio) == true }
+    func addBookmark() async {
+        guard canAddBookmark, let location else { return }
+        let point = RecordingBookmarkPoint(location: location, positionMs: playback.positionMilliseconds)
+        await bookmarks?.add { point }
+    }
+    func playBookmark(_ entry: SessionBookmark) async {
+        guard !hasDraft, let location, bookmarks?.entries.contains(entry) == true,
+              entry.positionMs <= document?.metadata?.activeDurationMs.rawValue ?? -1 else { return }
+        await perform {
+            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location) }
+            try await self.player.seek(to: entry.playbackStartMs)
+            try await self.player.play()
+        }
+    }
     func stopPlayback() async {
         await operation?.value
         // onDisappear also uses this path. Closing playback is not an
@@ -268,6 +297,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             await self.player.close(); self.playback = .init()
             let result = try await self.store.trash(target)
             self.item = nil; self.document = nil
+            await self.bookmarks?.open(nil)
             self.message = result.catalogWarning ? "휴지통으로 이동했습니다. 목록 갱신에는 실패했습니다." : "세션을 휴지통으로 이동했습니다. Finder에서 복구할 수 있습니다."
             await self.changed()
         }
@@ -405,13 +435,13 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         quiescing = true; publishWork()
         cancelRetranscription(); cancelDiarization()
         await operation?.value
-        if hasDraft { await save(duringQuiesce: true) }
+        if hasTextDraft { await save(duringQuiesce: true) }
         await player.close(); playback = .init()
         quiescing = false; publishWork()
     }
     func currentWork() -> LifecycleAuxiliarySnapshot {
-        .init(active: busy || quiescing || hasDraft || [.loading, .paused, .playing].contains(playback.phase),
-              requiresAttention: hasDraft || attention)
+        .init(active: busy || quiescing || hasTextDraft || [.loading, .paused, .playing].contains(playback.phase),
+              requiresAttention: hasTextDraft || attention)
     }
     func workSnapshots() -> AsyncStream<LifecycleAuxiliarySnapshot> {
         let id = UUID(); let pair = AsyncStream<LifecycleAuxiliarySnapshot>.makeStream(bufferingPolicy: .bufferingNewest(1))

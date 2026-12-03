@@ -34,6 +34,9 @@ final class RecordingSessionViewModel: ObservableObject {
     }
     @Published private(set) var finalizations: [AudioFinalizationSnapshot] = []
     let transcript = LiveTranscriptPresentation()
+    let bookmarks: BookmarkViewModel?
+    private var bookmarkObservation: AnyCancellable?
+    var hasBookmarkWork: Bool { bookmarks?.blocksNavigation == true }
 
     let modelName: String?
     let models: ModelManagementViewModel?
@@ -54,16 +57,19 @@ final class RecordingSessionViewModel: ObservableObject {
         modelName: String? = nil,
         models: ModelManagementViewModel? = nil,
         microphonePreview: MicrophonePreviewViewModel? = nil,
+        bookmarks: BookmarkViewModel? = nil,
         timeZone: @escaping @MainActor @Sendable () -> TimeZone = { .current }
     ) {
         self.modelName = modelName
         self.models = models
         self.microphonePreview = microphonePreview
+        self.bookmarks = bookmarks
         self.coordinator = coordinator
         self.finalization = finalization
         self.sessionActivity = sessionActivity
         self.timeZone = timeZone
         modelObservation = models?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        bookmarkObservation = bookmarks?.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
     }
 
     static var preview: RecordingSessionViewModel {
@@ -87,6 +93,7 @@ final class RecordingSessionViewModel: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.snapshot = value
                 self.models?.recordingLocked = self.startInFlight || (!value.canStart && !value.canReset)
+                await self.bookmarks?.open(value.bookmarkLocation)
             }
         }
     }
@@ -176,8 +183,17 @@ final class RecordingSessionViewModel: ObservableObject {
     }
 
     func beginAnotherRecording() async {
+        guard !hasBookmarkWork else { return }
         await coordinator.reset()
         title = ""
+    }
+
+    func addBookmark() async {
+        guard let sessionID = snapshot.sessionID, canAddBookmark else { return }
+        await bookmarks?.add { [coordinator] in try await coordinator.bookmarkPoint(expectedSessionID: sessionID) }
+    }
+    var canAddBookmark: Bool {
+        [.recording, .paused].contains(snapshot.phase) && !snapshot.pauseTransitionInFlight
     }
 
     var permissionText: String {
@@ -234,10 +250,10 @@ final class RecordingSessionViewModel: ObservableObject {
 
     var actions: RecordingSessionViewActions {
         RecordingSessionViewActions(
-            canEditConfiguration: !startInFlight && snapshot.canStart,
-            canStart: !startInFlight && snapshot.canStart && (models?.readyToRecord ?? true) && quality != nil,
+            canEditConfiguration: !startInFlight && snapshot.canStart && !hasBookmarkWork,
+            canStart: !startInFlight && snapshot.canStart && !hasBookmarkWork && (models?.readyToRecord ?? true) && quality != nil,
             canStop: snapshot.canStop,
-            canReset: snapshot.canReset,
+            canReset: snapshot.canReset && !hasBookmarkWork,
             canPause: snapshot.canPause,
             canResume: snapshot.canResume
         )

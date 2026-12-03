@@ -5,6 +5,59 @@ import AppKit
 @testable import LocalLectureSTT
 
 final class RecordingSessionCoordinatorTests: XCTestCase {
+    func testT31BookmarksUseWrittenMediaClockExcludePauseAndRejectStaleSession() async throws {
+        let clock = TestRecordingClock(), ticker = ManualRecordingTicker()
+        let f = CoordinatorFixture(prebufferedFrameCounts: [480, 480, 480, 480, 480, 480, 480, 480, 480, 480], clock: clock.value, ticker: ticker)
+        let c = f.makeCoordinator()
+        let start = try await c.start(.init(title: "Bookmarks", timeZone: .gmt))
+        let id = try XCTUnwrap(start.sessionID)
+        try await c.pause()
+        let first = try await c.bookmarkPoint(expectedSessionID: id); XCTAssertEqual(first.positionMs, 100)
+        clock.advanceMonotonic(by: 900); clock.advanceWall(by: 900); ticker.tick()
+        try await f.capture.emit(frameCount: 48_000)
+        let paused = try await c.bookmarkPoint(expectedSessionID: id); XCTAssertEqual(paused, first)
+        try await c.resume(); try await f.capture.emit(frameCount: 4_800); try await c.pause()
+        let second = try await c.bookmarkPoint(expectedSessionID: id); XCTAssertEqual(second.positionMs, 200)
+        let snapshot = await c.currentSnapshot(); XCTAssertEqual(snapshot.bookmarkLocation, second.location); XCTAssertTrue(snapshot.canStop)
+        _ = await c.stop()
+        let terminal = await c.currentSnapshot(); XCTAssertEqual(terminal.bookmarkLocation, second.location)
+        await c.reset()
+        do { _ = try await c.bookmarkPoint(expectedSessionID: id); XCTFail("stale point") }
+        catch { XCTAssertEqual(error as? BookmarkFailure, .unavailable) }
+    }
+    func testT31BookmarkPointDoesNotWaitForBlockedAudioAppend() async throws {
+        let gate = ControlledTestGate(), f = CoordinatorFixture(prebufferedFrameCounts: [480], recorderAppendGate: (0, gate))
+        let c = f.makeCoordinator(), start = try await c.start(.init(title: "Bounded point", timeZone: .gmt))
+        await gate.waitForArrival()
+        let point = try await c.bookmarkPoint(expectedSessionID: XCTUnwrap(start.sessionID)); XCTAssertEqual(point.positionMs, 0)
+        let snapshot = await c.currentSnapshot(); XCTAssertTrue(snapshot.canStop)
+        await gate.release(); _ = await c.stop()
+    }
+
+    @MainActor func testT31BookmarkWriteFailureDoesNotBlockStopAndRetainsSessionTarget() async throws {
+        let gate = T14Gate(), f = CoordinatorFixture(prebufferedFrameCounts: [480])
+        let c = f.makeCoordinator(), store = RecordingBookmarkProbe(gate: gate)
+        let bookmarks = BookmarkViewModel(store: store, access: .live)
+        let vm = RecordingSessionViewModel(coordinator: c, bookmarks: bookmarks)
+        vm.startObserving(); await vm.startRecording()
+        await waitUntil { await MainActor.run { bookmarks.canChange } }
+        let location = try XCTUnwrap(vm.snapshot.bookmarkLocation)
+        let add = Task { await vm.addBookmark() }; try await gate.wait()
+        XCTAssertTrue(vm.actions.canStop); XCTAssertFalse(vm.actions.canReset)
+        await vm.stopRecording()
+        let ended = await c.currentSnapshot()
+        XCTAssertEqual(ended.phase, .securedAwaitingFinalization)
+        XCTAssertEqual(ended.bookmarkLocation, location)
+        await gate.release(); await add.value
+        XCTAssertTrue(bookmarks.failed); XCTAssertTrue(bookmarks.hasDraft)
+        XCTAssertEqual(bookmarks.location, location)
+        await vm.beginAnotherRecording()
+        let still = await c.currentSnapshot(); XCTAssertEqual(still.sessionID, location.sessionID)
+        await bookmarks.discardDraft(); await vm.beginAnotherRecording()
+        await waitUntil { await MainActor.run { vm.snapshot.sessionID == nil } }
+        vm.stopObserving()
+    }
+
     func testT24PauseResumePersistsWallEventsAndFreezesActiveClock() async throws {
         let clock = TestRecordingClock(); let ticker = ManualRecordingTicker()
         let f = CoordinatorFixture(prebufferedFrameCounts: [4_800], clock: clock.value, ticker: ticker)
@@ -2651,4 +2704,210 @@ private actor AuditDiscoveryScanner: SessionRecoveryScanning {
 private struct AuditEmptyCatalog: SessionCataloging {
     func reconcile() async throws -> CatalogReconciliationReport { .init(rootResults: [], issues: [], recoveredFromCorruption: false) }
     func orderedItems() async throws -> [SessionCatalogItem] { [] }
+}
+
+private actor RecordingBookmarkProbe: SessionBookmarkStoring {
+    let gate: T14Gate
+    init(gate: T14Gate) { self.gate = gate }
+    func load(at location: SessionLocation) -> SessionBookmarkDocument { .init(sessionID: location.sessionID) }
+    func change(at location: SessionLocation, access: BookmarkAccess, mutation: BookmarkMutation) async throws -> SessionBookmarkDocument {
+        await gate.hold(); throw BookmarkFailure.persistence
+    }
+}
+
+// T31 independent-review regressions: production lifecycle and recording owners.
+extension RecordingSessionCoordinatorTests {
+    @MainActor func testReviewT31IdleQuiesceMustNotCreateNewAdmission() async {
+        let authority = LifecycleWorkAuthority()
+        let live = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .live, authority: authority)
+        let detail = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .savedSession, authority: authority)
+        let before = authority.state().generation
+        await LifecycleAuxiliaryGroup([live, detail]).quiesce()
+        XCTAssertEqual(authority.state().generation, before, "Idle cleanup must not look like newer user work")
+    }
+    @MainActor func testReviewT31ProductionEssentialQuitWithIdleBookmarkOwners() async throws {
+        for includeBookmarks in [false, true] {
+            let authority = LifecycleWorkAuthority(), f = CoordinatorFixture(prebufferedFrameCounts: [480])
+            let c = f.makeCoordinator(authority: authority)
+            _ = try await c.start(.init(title: "review quit", timeZone: .gmt))
+            let live = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .live, authority: authority)
+            let detail = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .savedSession, authority: authority)
+            let group = LifecycleAuxiliaryGroup(includeBookmarks ? [live, detail] : [])
+            let lifecycle = AppLifecycleCoordinator(recording: c, finalization: LifecycleFinalizationStub(),
+                recovery: LifecycleRecoveryStub(), activity: LifecycleActivitySpy(), termination: LifecycleTerminationSpy(),
+                authority: authority, auxiliary: group)
+            let admitted = authority.state().generation
+            let permitted = await lifecycle.resolveTermination(.essentialSaveAndQuit)
+            let evidence = await c.essentialSaveEvidence()
+            XCTAssertEqual(evidence?.mayTerminate, true, "Essential audio was safely stored")
+            XCTAssertTrue(permitted, "Bookmark owners=\(includeBookmarks), admission \(admitted) -> \(authority.state().generation)")
+        }
+    }
+    @MainActor func testReviewT31ProductionSleepInterruptWithIdleBookmarkOwners() async throws {
+        for paused in [false, true] {
+            for includeBookmarks in [false, true] {
+                let authority = LifecycleWorkAuthority(), f = CoordinatorFixture(prebufferedFrameCounts: [480])
+                let c = f.makeCoordinator(authority: authority)
+                _ = try await c.start(.init(title: "review sleep", timeZone: .gmt))
+                if paused { try await c.pause() }
+                let live = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .live, authority: authority)
+                let detail = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .savedSession, authority: authority)
+                let group = LifecycleAuxiliaryGroup(includeBookmarks ? [live, detail] : [])
+                let lifecycle = AppLifecycleCoordinator(recording: c, finalization: LifecycleFinalizationStub(),
+                    recovery: LifecycleRecoveryStub(), activity: LifecycleActivitySpy(), termination: LifecycleTerminationSpy(),
+                    authority: authority, auxiliary: group)
+                await lifecycle.handlePowerEvent(.willSleep)
+                await lifecycle.handlePowerEvent(.didWake)
+                let observed = await c.currentSnapshot()
+                _ = await c.stop() // always release the fixture's active resources
+                XCTAssertEqual(observed.phase, .interrupted, "paused=\(paused), bookmark owners=\(includeBookmarks)")
+                XCTAssertEqual(observed.persistedStatus, .interrupted, "Sleep must store an interrupted session before wake recovery")
+            }
+        }
+    }
+    @MainActor func testT31SleepSecuresAudioWhenPendingBookmarkRetryFails() async throws {
+        for paused in [false, true] {
+            let authority = LifecycleWorkAuthority(), f = CoordinatorFixture(prebufferedFrameCounts: [480])
+            let c = f.makeCoordinator(authority: authority)
+            let start = try await c.start(.init(title: "bookmark failure at sleep", timeZone: .gmt))
+            if paused { try await c.pause() }
+            let location = try XCTUnwrap(start.bookmarkLocation), gate = T14Gate()
+            await gate.release()
+            let live = BookmarkViewModel(store: RecordingBookmarkProbe(gate: gate), access: .live, authority: authority)
+            let detail = BookmarkViewModel(store: ReviewT31UnusedBookmarkStore(), access: .savedSession, authority: authority)
+            await live.open(location)
+            await live.add { try await c.bookmarkPoint(expectedSessionID: location.sessionID) }
+            let pending = try XCTUnwrap(live.pending)
+            XCTAssertTrue(live.failed)
+            let generation = authority.state().generation
+            let termination = LifecycleTerminationSpy()
+            let lifecycle = AppLifecycleCoordinator(recording: c, finalization: LifecycleFinalizationStub(),
+                recovery: LifecycleRecoveryStub(), activity: LifecycleActivitySpy(), termination: termination,
+                authority: authority, auxiliary: LifecycleAuxiliaryGroup([live, detail]))
+            await lifecycle.handlePowerEvent(.willSleep)
+            await lifecycle.handlePowerEvent(.didWake)
+            let observed = await c.currentSnapshot()
+            let evidence = await c.essentialSaveEvidence()
+            _ = await c.stop() // release even if an assertion below fails
+            XCTAssertEqual(observed.phase, .interrupted)
+            XCTAssertEqual(observed.persistedStatus, .interrupted)
+            XCTAssertEqual(evidence?.mayTerminate, true, "Audio save is independent of bookmark persistence")
+            XCTAssertEqual(authority.state().generation, generation, "Cleanup failure is not new user work")
+            XCTAssertEqual(live.pending, pending)
+            XCTAssertTrue(live.currentWork().requiresAttention)
+            let permitted = await lifecycle.resolveTermination(.essentialSaveAndQuit)
+            XCTAssertFalse(permitted, "Unresolved bookmark data still prevents quit")
+            await lifecycle.userWindowCountChanged(0)
+            let automaticExits = await termination.count()
+            XCTAssertEqual(automaticExits, 0)
+            await live.discardDraft()
+            XCTAssertFalse(authority.state().active)
+        }
+    }
+}
+private struct ReviewT31UnusedBookmarkStore: SessionBookmarkStoring {
+    func load(at location: SessionLocation) async throws -> SessionBookmarkDocument { .init(sessionID: location.sessionID) }
+    func change(at location: SessionLocation, access: BookmarkAccess, mutation: BookmarkMutation) async throws -> SessionBookmarkDocument {
+        throw BookmarkFailure.unavailable
+    }
+}
+
+// T31 re-review regression: failure before the bookmark owner begins cleanup.
+extension RecordingSessionCoordinatorTests {
+    @MainActor func testReviewT31BookmarkFailureBeforeItsTurnInSleepCleanupStillSecuresAudio() async throws {
+        for paused in [false, true] {
+            let authority = LifecycleWorkAuthority(), fixture = CoordinatorFixture(prebufferedFrameCounts: [480])
+            let recorder = fixture.makeCoordinator(authority: authority)
+            let start = try await recorder.start(.init(title: "queued bookmark cleanup", timeZone: .gmt))
+            if paused { try await recorder.pause() }
+            let location = try XCTUnwrap(start.bookmarkLocation)
+            let writeGate = T14Gate(), precedingGate = T14Gate()
+            let bookmarks = BookmarkViewModel(store: RecordingBookmarkProbe(gate: writeGate), access: .live, authority: authority)
+            await bookmarks.open(location)
+            let add = Task { await bookmarks.add { try await recorder.bookmarkPoint(expectedSessionID: location.sessionID) } }
+            try await writeGate.wait()
+            let pending = try XCTUnwrap(bookmarks.pending)
+            let admitted = authority.state().generation
+            let termination = LifecycleTerminationSpy()
+            let lifecycle = AppLifecycleCoordinator(recording: recorder, finalization: LifecycleFinalizationStub(),
+                recovery: LifecycleRecoveryStub(), activity: LifecycleActivitySpy(), termination: termination,
+                authority: authority, auxiliary: LifecycleAuxiliaryGroup([
+                    ReviewT31PrecedingCleanup(gate: precedingGate), bookmarks
+                ]))
+            await lifecycle.handlePowerEvent(.willSleep)
+            try await precedingGate.wait()
+            // The sleep request already captured its admission, but an earlier
+            // auxiliary owner is still settling. This accepted bookmark write
+            // now fails before the group reaches bookmarks.quiesce().
+            await writeGate.release(); await add.value
+            XCTAssertTrue(bookmarks.failed); XCTAssertNotNil(bookmarks.pending)
+            await precedingGate.release()
+            await lifecycle.handlePowerEvent(.didWake)
+            let state = await recorder.currentSnapshot()
+            let evidence = await recorder.essentialSaveEvidence()
+            _ = await recorder.stop() // always release synthetic fixture resources
+            XCTAssertEqual(state.phase, .interrupted, "paused=\(paused); admission \(admitted) -> \(authority.state().generation)")
+            XCTAssertEqual(state.persistedStatus, .interrupted)
+            XCTAssertEqual(evidence?.mayTerminate, true, "Sleep must secure audio despite annotation failure")
+            XCTAssertEqual(authority.state().generation, admitted)
+            XCTAssertEqual(bookmarks.pending, pending)
+            XCTAssertTrue(bookmarks.currentWork().requiresAttention)
+            let quit = await lifecycle.resolveTermination(.essentialSaveAndQuit)
+            XCTAssertFalse(quit)
+            await lifecycle.userWindowCountChanged(0)
+            let exits = await termination.count(); XCTAssertEqual(exits, 0)
+            XCTAssertEqual(bookmarks.pending, pending)
+            await bookmarks.discardDraft()
+            XCTAssertFalse(authority.state().active)
+        }
+    }
+    @MainActor func testT31InFlightBookmarkFailureAfterOwnQuiesceStartsStillSecuresAudio() async throws {
+        for paused in [false, true] {
+            let authority = LifecycleWorkAuthority(), fixture = CoordinatorFixture(prebufferedFrameCounts: [480])
+            let recorder = fixture.makeCoordinator(authority: authority)
+            let start = try await recorder.start(.init(title: "joined bookmark cleanup", timeZone: .gmt))
+            if paused { try await recorder.pause() }
+            let location = try XCTUnwrap(start.bookmarkLocation), gate = T14Gate()
+            let bookmarks = BookmarkViewModel(store: RecordingBookmarkProbe(gate: gate), access: .live, authority: authority)
+            await bookmarks.open(location)
+            let add = Task { await bookmarks.add { try await recorder.bookmarkPoint(expectedSessionID: location.sessionID) } }
+            try await gate.wait()
+            let pending = try XCTUnwrap(bookmarks.pending), admitted = authority.state().generation
+            let ready = XCTestExpectation(description: "bookmark observer subscribed")
+            let quiescing = XCTestExpectation(description: "bookmark quiescence published")
+            let stream = bookmarks.workSnapshots()
+            let observer = Task { @MainActor in
+                var first = true
+                for await _ in stream {
+                    if first { first = false; ready.fulfill() }
+                    else { quiescing.fulfill(); return }
+                }
+            }
+            let subscribed = await XCTWaiter.fulfillment(of: [ready], timeout: 5)
+            let lifecycle = AppLifecycleCoordinator(recording: recorder, finalization: LifecycleFinalizationStub(),
+                recovery: LifecycleRecoveryStub(), activity: LifecycleActivitySpy(), termination: LifecycleTerminationSpy(),
+                authority: authority, auxiliary: LifecycleAuxiliaryGroup([bookmarks]))
+            await lifecycle.handlePowerEvent(.willSleep)
+            // No write completion can publish yet: the second snapshot is the
+            // owner's transition into quiescence, before it joins the write.
+            let reached = await XCTWaiter.fulfillment(of: [quiescing], timeout: 5)
+            await gate.release(); await add.value
+            await lifecycle.handlePowerEvent(.didWake)
+            let state = await recorder.currentSnapshot(), evidence = await recorder.essentialSaveEvidence()
+            _ = await recorder.stop(); observer.cancel()
+            XCTAssertEqual(subscribed, .completed); XCTAssertEqual(reached, .completed)
+            XCTAssertEqual(state.phase, .interrupted); XCTAssertEqual(state.persistedStatus, .interrupted)
+            XCTAssertEqual(evidence?.mayTerminate, true)
+            XCTAssertEqual(authority.state().generation, admitted)
+            XCTAssertEqual(bookmarks.pending, pending); XCTAssertTrue(bookmarks.failed)
+            await bookmarks.discardDraft()
+            XCTAssertFalse(authority.state().active)
+        }
+    }
+}
+private struct ReviewT31PrecedingCleanup: LifecycleAuxiliaryWorking {
+    let gate: T14Gate
+    func currentWork() async -> LifecycleAuxiliarySnapshot { .init(active: false, requiresAttention: false) }
+    func workSnapshots() async -> AsyncStream<LifecycleAuxiliarySnapshot> { AsyncStream { $0.finish() } }
+    func quiesce() async { await gate.hold() }
 }
