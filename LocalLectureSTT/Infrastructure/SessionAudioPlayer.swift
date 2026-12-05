@@ -43,6 +43,7 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
     private var claim: SessionActivityReservation?
     private var files: FinalizationFileAccess?
     private var evidence: FinalizationFileEvidence?
+    private var audioTracksIdentity: FinalizationFileEvidence?
     private var timer: Timer?
     private var generation: UInt64 = 0
     private var cleanup: Task<Void, Never>?
@@ -64,6 +65,9 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
     private func publish(_ value: SessionPlaybackSnapshot) { state = value; observers.values.forEach { $0.yield(value) } }
 
     func open(_ location: SessionLocation) async throws {
+        try await open(location, source: nil)
+    }
+    func open(_ location: SessionLocation, source: RecordingAudioSource?) async throws {
         generation &+= 1; let token = generation
         await releaseResources()
         try check(token)
@@ -83,13 +87,17 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
             if let metadata = try? nextFiles.readJSON(SessionMetadataDocument.self, "metadata.json"), metadata.sessionId != location.sessionID {
                 throw SessionDetailFailure.identityChanged
             }
-            guard let identity = try nextFiles.identity(SessionDetailFile.audio.rawValue) else { throw SessionDetailFailure.unavailable }
-            let next = try makeDriver(nextFiles.url(SessionDetailFile.audio.rawValue))
+            let tracksIdentity = try nextFiles.identity(SessionAudioTracks.path)
+            let path = try FileAudioTracks.path(source, files: nextFiles)
+            guard let identity = try nextFiles.identity(path) else { throw SessionDetailFailure.unavailable }
+            let next = try makeDriver(nextFiles.url(path))
             guard next.duration.isFinite, next.duration > 0, next.duration < Double(Int64.max) / 1_000 else {
                 throw SessionDetailFailure.invalidAudio
             }
             try nextFiles.verify(identity)
+            guard try nextFiles.identity(SessionAudioTracks.path) == tracksIdentity else { throw SessionDetailFailure.identityChanged }
             driver = next; files = nextFiles; evidence = identity
+            audioTracksIdentity = tracksIdentity
             next.finished = { [weak self] success in
                 Task { @MainActor in await self?.finished(success, token: token) }
             }
@@ -138,6 +146,7 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
     private func validate() throws {
         guard let files, let evidence else { throw SessionDetailFailure.unavailable }
         try files.verify(evidence)
+        guard try files.identity(SessionAudioTracks.path) == audioTracksIdentity else { throw SessionDetailFailure.identityChanged }
     }
     private func tick(_ token: UInt64) async {
         guard token == generation, let driver else { return }
@@ -165,7 +174,7 @@ final class SessionAudioPlayer: SessionPlaybackControlling {
     }
     private func releaseResources() async {
         timer?.invalidate(); timer = nil
-        driver?.finished = nil; driver?.stop(); driver = nil; files = nil; evidence = nil
+        driver?.finished = nil; driver?.stop(); driver = nil; files = nil; evidence = nil; audioTracksIdentity = nil
         let oldLease = lease; lease = nil
         let oldClaim = claim; claim = nil
         let previous = cleanup; let id = UUID(); cleanupID = id

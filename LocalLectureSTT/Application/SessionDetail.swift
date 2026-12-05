@@ -15,6 +15,7 @@ struct SessionDetailDocument: Codable, Sendable, Equatable {
     let editable: Bool
     let issues: [SessionDetailIssue]
     var speechRecovery: SpeechRecoverySummary? = nil
+    var audioTracks: SessionAudioTracks? = nil
 }
 enum SessionDetailFailure: String, Error, Codable, Sendable {
     case busy, unavailable, invalidAudio, invalidSeek, identityChanged, notFinalized, conflict, cancelled
@@ -41,10 +42,18 @@ struct SessionPlaybackSnapshot: Codable, Sendable, Equatable {
 protocol SessionPlaybackControlling: AnyObject, Sendable {
     func snapshots() -> AsyncStream<SessionPlaybackSnapshot>
     func open(_ location: SessionLocation) async throws
+    func open(_ location: SessionLocation, source: RecordingAudioSource?) async throws
     func play() async throws
     func pause()
     func seek(to milliseconds: Int64) async throws
     func close() async
+}
+
+extension SessionPlaybackControlling {
+    func open(_ location: SessionLocation, source: RecordingAudioSource?) async throws {
+        guard source == nil || source == .microphone else { throw SessionDetailFailure.unavailable }
+        try await open(location)
+    }
 }
 
 enum SessionDetailDiagnostics {

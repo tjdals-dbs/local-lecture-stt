@@ -402,6 +402,46 @@ final class SessionDetailInteractionTests: XCTestCase {
         XCTAssertEqual(drivers[1].stops, 1, "repeated close must not stop/release an old owner again")
     }
 
+    func testT32PlaybackSelectionUsesSeparateFileAndRejectsChangedManifest() async throws {
+        let f = try await DetailFixture.make()
+        addTeardownBlock { try await f.database.close(); f.audio.clean() }
+        let files = try FinalizationFileAccess(root: f.audio.root, location: f.audio.location, allowMissingRecovery: true)
+        try Data(contentsOf: f.audio.url("audio.m4a")).write(to: f.audio.url("audio.microphone.m4a"))
+        var manifest = SessionAudioTracks(sessionID: f.audio.location.sessionID,
+            configuration: .init(mode: .both, transcriptionSource: .systemAudio))
+        manifest.additionalAudioFinalized = true
+        manifest.secondarySHA256 = try files.fingerprint("audio.microphone.m4a").sha256
+        try files.writeJSON(manifest, SessionAudioTracks.path)
+        let previewPlayer = DetailTestPlayback(), gate = FinalizationGate()
+        let model = SessionDetailViewModel(store: f.store, player: previewPlayer)
+        let item = try await f.catalog.orderedItems()[0]
+        let selected = await model.select(item); XCTAssertTrue(selected)
+        previewPlayer.closeGate = gate
+        let change = Task { await model.selectPlaybackSource(.microphone) }
+        await gate.waitEntered()
+        XCTAssertTrue(model.busy)
+        let navigation = await model.select(item); XCTAssertFalse(navigation)
+        await gate.open(); await change.value
+        XCTAssertEqual(model.playbackSource, .microphone)
+        previewPlayer.closeGate = nil
+        await model.quiesce()
+        var opened: [String] = [], drivers: [DetailAudioDriver] = []
+        let player = SessionAudioPlayer(roots: f.audio.roots, activity: f.activity, makeDriver: { url in
+            opened.append(url.lastPathComponent)
+            let driver = DetailAudioDriver(); drivers.append(driver); return driver
+        })
+        try await player.open(f.audio.location, source: .systemAudio)
+        try await player.open(f.audio.location, source: .microphone)
+        XCTAssertEqual(opened, ["audio.m4a", "audio.microphone.m4a"])
+        XCTAssertEqual(drivers[0].stops, 1)
+        try Data("changed manifest".utf8).write(to: f.audio.url(SessionAudioTracks.path))
+        do { try await player.seek(to: 500); XCTFail() } catch {}
+        await player.close()
+        XCTAssertEqual(drivers[1].stops, 1)
+        let counts = await f.audio.bookmarks.counts(); XCTAssertEqual(counts[0], counts[1])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: f.audio.url("audio.microphone.m4a").path))
+    }
+
     func testPlaybackFileReplacementFailsSafelyAndDoesNotDeleteEitherCopy() async throws {
         let f = try await DetailFixture.make()
         addTeardownBlock { try await f.database.close(); f.audio.clean() }
@@ -564,6 +604,7 @@ private actor DetailHeldBookmarks: SecurityScopedBookmarkCodec {
     func stop() { stops += 1 }
 }
 @MainActor private final class DetailTestPlayback: SessionPlaybackControlling {
+    var closeGate: FinalizationGate?
     var value = SessionPlaybackSnapshot()
     var opened: [SessionLocation] = []
     var seeks: [Int64] = []
@@ -573,6 +614,6 @@ private actor DetailHeldBookmarks: SecurityScopedBookmarkCodec {
     func play() async throws { value.phase = .playing; emit(value) }
     func pause() { value.phase = .paused; emit(value) }
     func seek(to milliseconds: Int64) async throws { seeks.append(milliseconds); value.positionMilliseconds = milliseconds; emit(value) }
-    func close() async { emit(.init()) }
+    func close() async { await closeGate?.blockOnce(); emit(.init()) }
     private func emit(_ value: SessionPlaybackSnapshot) { self.value = value; observer?.yield(value) }
 }

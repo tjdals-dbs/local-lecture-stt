@@ -1,5 +1,6 @@
 """Check the unsigned arm64 Release build produced by the product scheme."""
 import json
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +8,10 @@ import sys
 
 def verify(app):
     contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    for key in ("NSMicrophoneUsageDescription", "NSScreenCaptureUsageDescription"):
+        if not isinstance(info.get(key), str) or not info[key].strip():
+            raise ValueError(f"Missing capture permission description: {key}")
     executable = contents / "MacOS/LocalLectureSTT"
     frameworks = contents / "Frameworks"
     libraries = subprocess.check_output(["otool", "-L", executable], text=True)

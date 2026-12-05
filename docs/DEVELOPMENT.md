@@ -1050,6 +1050,12 @@ The new recording form accepts short vocabulary hints and a standard/accuracy de
 
 Run `TranscriptionQualityTests` for real synthetic AAC decoding, separate-version storage, model references, overlap reconciliation, cancellation, write faults and UI/store/lifecycle wiring. The live-hint and gap-repair regression names, exact full command and manual same-audio comparison procedure are in [T28 acceptance](T28_ACCEPTANCE.md). The actual accuracy/latency effect of beam search and hints remains a manual comparison, not a synthetic-test conclusion. G1/T27 physical checks remain unverified.
 
+## T32 system-audio validation
+
+The app uses the existing minimum macOS 15 target and ScreenCaptureKit; no driver, virtual audio device, dependency download or network service is added. System-audio permission and microphone permission are independent. `App/CaptureInfo.plist` supplies `NSScreenCaptureUsageDescription` and is merged with generated bundle metadata; a build-setting-only value was not emitted by Xcode. Both the host-bundle XCTest and Release verifier inspect the resulting plist. The existing microphone entitlement/usage description remains in place. [Apple ScreenCaptureKit permission guidance](https://developer.apple.com/documentation/screencapturekit).
+
+Automated coverage, current commands/results and opt-in hardware steps: [T32_ACCEPTANCE.md](T32_ACCEPTANCE.md). Prepare a separate signed candidate with `bash tools/t27/prepare_local_app.sh /private/tmp/stt-t32-verified-app /private/tmp/stt-t27-review-8b3a1d8/DerivedData`. This does not launch or replace an already running app. Launch only after the current recording is safely stopped, using `open /private/tmp/stt-t32-verified-app/LocalLectureSTT.app`.
+
 ## T29 speaker diarization validation
 
 The app requires no Python runtime. Its additional engine is a local, pinned

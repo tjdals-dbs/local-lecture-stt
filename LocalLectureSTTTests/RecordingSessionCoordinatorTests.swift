@@ -5,6 +5,61 @@ import AppKit
 @testable import LocalLectureSTT
 
 final class RecordingSessionCoordinatorTests: XCTestCase {
+    func testT32StopTailFailurePreservesAudioButCannotPublishCompletedCapture() async throws {
+        for mode in [T32StopTailCaptureDriver.Mode.runtime, .typedFlushError, .runtimeThenThrow, .normal] {
+            let f = CoordinatorFixture(prebufferedFrameCounts: [], recorderDurationMilliseconds: 10)
+            let driver = T32StopTailCaptureDriver(mode: mode)
+            let capture = MicrophoneCaptureController(permission: f.permission, driver: driver, monitor: InputSignalMonitor())
+            let c = RecordingSessionCoordinator(roots: f.roots, permission: f.permission,
+                capture: T32StopTailCaptureAdapter(controller: capture), recorders: f.recorders,
+                repository: f.repository, catalog: f.catalog, clock: f.clock, ticker: f.ticker,
+                environment: RecordingSessionEnvironment(appVersion: "T32-stop-tail", osVersion: "test"))
+            _ = try await c.start(.init(title: "Stop-tail", timeZone: .gmt,
+                inputs: .init(mode: .both, transcriptionSource: .systemAudio)))
+            let result = await c.stop()
+            let snapshot = await c.currentSnapshot()
+            let documents = await f.repository.metadataDocuments()
+            let recorder = try XCTUnwrap(f.recorders.recorders().first)
+            let chunks = await recorder.appendedChunks()
+            let counts = await recorder.counts()
+            XCTAssertEqual(chunks.map(\.frameCount), [480])
+            XCTAssertEqual(chunks.first?.samples, Array(repeating: 0.2, count: 480))
+            XCTAssertEqual(chunks.first?.companionSamples, Array(repeating: 0.4, count: 480))
+            XCTAssertEqual(counts.flush, 1); XCTAssertEqual(counts.stop, 1)
+            XCTAssertEqual(driver.stopCount(), 1)
+            if let failure = mode.expectedFailure {
+                XCTAssertEqual(result, .interrupted(.capture(failure)))
+                XCTAssertEqual(snapshot.phase, .interrupted)
+                XCTAssertEqual(snapshot.failure, .capture(failure))
+                XCTAssertEqual(documents.last?.status, .interrupted)
+                XCTAssertEqual(documents.last?.captureOutcome, .interrupted)
+                XCTAssertFalse(documents.contains { $0.captureOutcome == .completed })
+            } else {
+                guard case .secured = result else { return XCTFail("Normal stop must retain successful essential saving") }
+                XCTAssertEqual(snapshot.phase, .securedAwaitingFinalization)
+                XCTAssertNil(snapshot.failure)
+                XCTAssertEqual(documents.last?.captureOutcome, .completed)
+            }
+        }
+    }
+
+    func testT32SystemOnlyDoesNotRequireMicrophoneButBothStillDoes() async throws {
+        let system = CoordinatorFixture(permissionStatus: .denied)
+        let coordinator = system.makeCoordinator()
+        let inputs = RecordingInputConfiguration(mode: .systemAudio, transcriptionSource: .systemAudio)
+        let started = try await coordinator.start(.init(title: "System only", timeZone: .gmt, inputs: inputs))
+        XCTAssertEqual(started.inputs, inputs)
+        let received = await system.capture.configuredInputs; XCTAssertEqual(received, inputs)
+        let permission = await system.permission.counts(); XCTAssertEqual(permission.request, 0)
+        _ = await coordinator.stop()
+        let both = CoordinatorFixture(permissionStatus: .denied)
+        do {
+            _ = try await both.makeCoordinator().start(.init(title: "Both", timeZone: .gmt,
+                inputs: .init(mode: .both, transcriptionSource: .systemAudio)))
+            XCTFail()
+        } catch { XCTAssertEqual(error as? RecordingSessionFailure, .permission(.denied)) }
+        let captures = await both.capture.counts(); XCTAssertEqual(captures.start, 0)
+    }
     func testT31BookmarksUseWrittenMediaClockExcludePauseAndRejectStaleSession() async throws {
         let clock = TestRecordingClock(), ticker = ManualRecordingTicker()
         let f = CoordinatorFixture(prebufferedFrameCounts: [480, 480, 480, 480, 480, 480, 480, 480, 480, 480], clock: clock.value, ticker: ticker)
@@ -1432,6 +1487,16 @@ final class RecordingSessionCoordinatorTests: XCTestCase {
         XCTAssertEqual(config.title, "  UI title  ")
         XCTAssertEqual(config.languageMode, .automatic)
         XCTAssertEqual(config.timeZone.secondsFromGMT(), 9 * 3_600)
+        viewModel.inputMode = .both
+        XCTAssertEqual(viewModel.transcriptionSource, .systemAudio)
+        viewModel.transcriptionSource = .microphone
+        await viewModel.startRecording()
+        XCTAssertEqual(coordinator.lastConfiguration()?.inputs, .init(mode: .both, transcriptionSource: .microphone))
+        viewModel.selectedAudioApplication = 12_345
+        XCTAssertNil(viewModel.inputs, "a stale selected app must not become whole-system capture")
+        XCTAssertFalse(viewModel.actions.canStart)
+        viewModel.selectedAudioApplication = nil
+        viewModel.inputMode = .microphone
         XCTAssertEqual(RecordingSessionViewModel.formatElapsed(3_661_999), "01:01:01")
 
         await viewModel.stopRecording()
@@ -1683,6 +1748,8 @@ private actor TestPermission: MicrophonePermissionAuthorizing {
 }
 
 private actor TestCapture: MicrophoneCapturing {
+    var configuredInputs = RecordingInputConfiguration.microphone
+    func configure(_ inputs: RecordingInputConfiguration) throws { try inputs.validate(); configuredInputs = inputs }
     private let onStop: @Sendable () -> Void
     private let prebufferedFrameCounts: [Int]
     private let startFailure: CaptureErrorCode?

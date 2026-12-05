@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>온라인 강의의 시스템 오디오를 녹음하기 위해 캡처 권한이 필요합니다. 화면 영상은 저장하지 않습니다.</string>
+</dict>
+</plist>

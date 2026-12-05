@@ -67,8 +67,8 @@ struct LocalLectureSTTApp: App {
         let recordingCoordinator = RecordingSessionCoordinator(
             roots: roots,
             permission: permission,
-            capture: capture,
-            recorders: ClosureAudioRecorderFactory { AVFoundationAudioRecorder(roots: roots) },
+            capture: SelectableAudioCapture(microphone: capture, permission: permission),
+            recorders: SeparatedAudioRecorderFactory(roots: roots),
             repository: repository,
             catalog: catalog,
             environment: RecordingSessionEnvironment(
@@ -85,6 +85,7 @@ struct LocalLectureSTTApp: App {
         let transcripts = FileTranscriptRepository(roots: roots, catalog: catalog)
         let finalization = AudioFinalizationCoordinator(worker: SessionFinalizationWorker(
             audio: FileAudioFinalizer(roots: roots, catalog: catalog, diagnostics: diagnostics), transcripts: transcripts,
+            tracks: FileSeparatedAudioFinalizer(roots: roots),
             settleSpeech: { location, control in
                 try await recordingCoordinator.settleSpeechForTranscript(at: location, control: control)
             }, gapRepair: speechRecovery, didRepairSpeech: { location, summary in
@@ -114,7 +115,7 @@ struct LocalLectureSTTApp: App {
         _catalogStartup = StateObject(wrappedValue: coordinator)
         _recording = StateObject(wrappedValue: RecordingSessionViewModel(
             coordinator: lifetime, finalization: finalization, sessionActivity: activity, modelName: ProductionSpeechModel.displayName, models: modelManagement,
-            microphonePreview: microphonePreview, bookmarks: liveBookmarks
+            microphonePreview: microphonePreview, bookmarks: liveBookmarks, audioSources: ScreenCaptureAudioSources()
         ))
         _storageRoots = StateObject(wrappedValue: StorageRootViewModel(
             controller: roots,

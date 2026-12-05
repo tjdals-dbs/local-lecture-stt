@@ -42,8 +42,13 @@ struct PCMChunk: Sendable, Equatable {
     /// An owned Float32 copy. No AVFoundation buffer or unsafe pointer escapes here.
     let samples: [Float]
     let segmentEpoch: UInt64
+    /// T32: an independent mono track on precisely the same frame clock. It is
+    /// consumed only by the recording sink, never mixed into speech samples.
+    let companionSamples: [Float]?
+    let missingSources: [RecordingAudioSource]
 
-    init(generation: UInt64, sequence: UInt64, format: PCMFormatDescription, frameCount: Int, sourceSampleTime: Int64, samples: [Float], segmentEpoch: UInt64 = 0) throws {
+    init(generation: UInt64, sequence: UInt64, format: PCMFormatDescription, frameCount: Int, sourceSampleTime: Int64, samples: [Float], segmentEpoch: UInt64 = 0,
+         companionSamples: [Float]? = nil, missingSources: [RecordingAudioSource] = []) throws {
         guard frameCount > 0, sourceSampleTime >= 0 else { throw CaptureError(.invalidPCM) }
         let expected = frameCount.multipliedReportingOverflow(by: format.channelCount)
         guard !expected.overflow, expected.partialValue == samples.count, samples.allSatisfy(\.isFinite) else {
@@ -56,6 +61,9 @@ struct PCMChunk: Sendable, Equatable {
         self.sourceSampleTime = sourceSampleTime
         self.samples = samples
         self.segmentEpoch = segmentEpoch
+        guard companionSamples.map({ format.channelCount == 1 && $0.count == frameCount && $0.allSatisfy(\.isFinite) }) ?? true else { throw CaptureError(.invalidPCM) }
+        self.companionSamples = companionSamples
+        self.missingSources = missingSources
     }
 }
 
@@ -74,6 +82,7 @@ enum CaptureLifecycle: Sendable, Equatable {
 }
 
 enum CaptureErrorCode: String, Sendable, Equatable {
+    case invalidInputConfiguration, systemAudioPermissionDenied, systemAudioUnavailable, selectedApplicationUnavailable
     case permissionNotDetermined
     case permissionDenied
     case permissionRestricted
@@ -176,6 +185,16 @@ protocol MicrophoneCaptureDriving: Sendable {
     ) async throws -> InputDeviceSnapshot
     func start() async throws
     func stop() async
+    func flushPendingInput() async
+    func flushPendingInput(transition: @escaping @Sendable () throws -> Void) async throws
+}
+
+extension MicrophoneCaptureDriving {
+    func flushPendingInput() async {}
+    func flushPendingInput(transition: @escaping @Sendable () throws -> Void) async throws {
+        await flushPendingInput()
+        try transition()
+    }
 }
 
 /// Serializes the live engine lifecycle. Its fan-out is intentionally synchronous so a tap callback
@@ -245,7 +264,10 @@ actor MicrophoneCaptureController {
                     guard let distributor, distributor.accept(chunk) else { return }
                     monitor?.receive(chunk)
                 },
-                onRuntimeEvent: { [weak self] event in
+                onRuntimeEvent: { [weak self, weak distributor] event in
+                    // Record the failure on the input boundary before hopping to
+                    // the actor. Stop may finish its flush before that hop runs.
+                    guard distributor?.failFromInput(event.error) == true else { return }
                     Task { await self?.fail(event.error, attempt: currentAttempt) }
                 }
             )
@@ -272,16 +294,21 @@ actor MicrophoneCaptureController {
     }
 
     func pause() async throws -> CapturePauseBoundary {
-        guard lifecycle == .running, let distributor else { throw CaptureError(.startInterrupted) }
+        guard lifecycle == .running, let distributor, let attempt = activeAttempt else { throw CaptureError(.startInterrupted) }
+        try await driver.flushPendingInput { _ = try distributor.pause() }
+        guard lifecycle == .running, activeAttempt == attempt, self.distributor === distributor else { throw CaptureError(.startInterrupted) }
         let boundary = try distributor.pause()
         monitor.setPaused(true)
         return boundary
     }
 
     func resume() async throws {
-        guard lifecycle == .running, let distributor else { throw CaptureError(.startInterrupted) }
+        guard lifecycle == .running, let distributor, let attempt = activeAttempt else { throw CaptureError(.startInterrupted) }
+        // The capture driver may still hold audio from the paused interval.
+        // Drain it while intake is paused, before accepting the resumed segment.
+        try await driver.flushPendingInput { try distributor.resume() }
+        guard lifecycle == .running, activeAttempt == attempt, self.distributor === distributor else { throw CaptureError(.startInterrupted) }
         monitor.setPaused(false)
-        try distributor.resume()
     }
 
     func stop() async {
@@ -290,21 +317,41 @@ actor MicrophoneCaptureController {
         endingAttempt = attempt
         endingFailure = nil
         let endingDistributor = distributor
+        var flushFailure: CaptureError?
+        do {
+            try await driver.flushPendingInput { endingDistributor?.closeIntake() }
+        } catch {
+            let failure = (error as? CaptureError) ?? CaptureError(.runtimeFailure)
+            flushFailure = failure
+            endingDistributor?.finish(with: failure)
+        }
+        guard activeAttempt == attempt, lifecycle == .stopping, endingAttempt == attempt else { return }
         distributor = nil
         endingDistributor?.closeIntake()
         monitor.stop()
+        // The synchronous callback boundary retains the first failure even if
+        // its actor notification has not yet run. Teardown owns no second stop.
+        let failure = endingDistributor?.currentTerminalFailure() ?? flushFailure
+        endingFailure = failure
         endingDistributor?.finishNormally()
         await driver.stop()
         guard activeAttempt == attempt, lifecycle == .stopping, endingAttempt == attempt else { return }
         activeAttempt = nil
         endingAttempt = nil
-        lifecycle = .idle
+        if let failure {
+            lifecycle = .failed(failure.code)
+            lastTerminalAttempt = attempt
+            lastTerminalFailure = failure
+        } else {
+            lifecycle = .idle
+        }
     }
 
     private func rollbackStart(_ error: CaptureError, attempt: UInt64) async -> CaptureError {
         guard activeAttempt == attempt, lifecycle == .starting else {
             return interruptionError(for: attempt)
         }
+        let error = distributor?.currentTerminalFailure() ?? error
         lifecycle = .stopping
         endingAttempt = attempt
         endingFailure = error
@@ -325,6 +372,7 @@ actor MicrophoneCaptureController {
 
     private func fail(_ error: CaptureError, attempt eventAttempt: UInt64) async {
         guard activeAttempt == eventAttempt, lifecycle == .running || lifecycle == .starting else { return }
+        let error = distributor?.currentTerminalFailure() ?? error
         lifecycle = .stopping
         endingAttempt = eventAttempt
         endingFailure = error
@@ -378,6 +426,7 @@ private final class PCMDistributor: @unchecked Sendable {
     private var events: AsyncStream<CaptureEvent>.Continuation!
     private var acceptsInput = true
     private var finished = false
+    private var terminalFailure: CaptureError?
     private var speechDropped: UInt64 = 0
     private var paused = false
     private var epoch: UInt64 = 0
@@ -440,7 +489,8 @@ private final class PCMDistributor: @unchecked Sendable {
                   input.sequence >= skippedChunks, input.sourceSampleTime >= removedFrames else { throw CaptureError(.invalidPCM) }
             chunk = try PCMChunk(generation: input.generation, sequence: input.sequence - skippedChunks,
                 format: input.format, frameCount: input.frameCount, sourceSampleTime: input.sourceSampleTime - removedFrames,
-                samples: input.samples, segmentEpoch: epoch)
+                samples: input.samples, segmentEpoch: epoch, companionSamples: input.companionSamples,
+                missingSources: input.missingSources)
             lastRawEnd = end.partialValue
             acceptedFrames = frames.partialValue
             sampleRate = input.format.sampleRate
@@ -454,22 +504,13 @@ private final class PCMDistributor: @unchecked Sendable {
         case .enqueued: break
         case .dropped:
             terminalError = CaptureError(.recordingBackpressure)
-            acceptsInput = false
-            finished = true
-            events.yield(.terminalFailure(.recordingBackpressure))
-            recording.finish(throwing: terminalError)
-            speech.finish(throwing: terminalError)
-            events.finish()
+            finishLocked(event: .terminalFailure(.recordingBackpressure), error: terminalError)
         case .terminated:
             terminalError = CaptureError(.recordingConsumerTerminated)
-            acceptsInput = false
-            finished = true
-            events.yield(.terminalFailure(.recordingConsumerTerminated))
-            recording.finish(throwing: terminalError)
-            speech.finish(throwing: terminalError)
-            events.finish()
+            finishLocked(event: .terminalFailure(.recordingConsumerTerminated), error: terminalError)
         @unknown default:
             terminalError = CaptureError(.recordingBackpressure)
+            finishLocked(event: .terminalFailure(.recordingBackpressure), error: terminalError)
         }
         if let terminalError {
             lock.unlock()
@@ -516,16 +557,25 @@ private final class PCMDistributor: @unchecked Sendable {
         lock.lock(); acceptsInput = false; lock.unlock()
     }
 
+    func currentTerminalFailure() -> CaptureError? {
+        lock.withLock { terminalFailure }
+    }
+
+    /// Native runtime errors belong to the active intake, not to callbacks
+    /// generated by stop/cleanup after the final drain has closed that intake.
+    func failFromInput(_ error: CaptureError) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard acceptsInput, !finished else { return false }
+        finishLocked(event: .terminalFailure(error.code), error: error)
+        return true
+    }
+
     private func recordingConsumerTerminated() {
         var terminalError: CaptureError?
         lock.lock()
         if acceptsInput, !finished {
             terminalError = CaptureError(.recordingConsumerTerminated)
-            acceptsInput = false
-            finished = true
-            events.yield(.terminalFailure(.recordingConsumerTerminated))
-            speech.finish(throwing: terminalError)
-            events.finish()
+            finishLocked(event: .terminalFailure(.recordingConsumerTerminated), error: terminalError)
         }
         lock.unlock()
         if let terminalError { terminal(terminalError) }
@@ -544,6 +594,7 @@ private final class PCMDistributor: @unchecked Sendable {
         guard !finished else { return }
         acceptsInput = false
         finished = true
+        terminalFailure = error
         events.yield(event)
         if let error {
             recording.finish(throwing: error)

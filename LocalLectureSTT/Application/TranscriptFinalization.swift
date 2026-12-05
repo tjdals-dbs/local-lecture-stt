@@ -66,6 +66,9 @@ enum TranscriptCanonical {
                   replacements.allSatisfy({ $0.range.map { $0.end <= duration.rawValue } ?? true }) else {
                 throw TranscriptFailure(code: .canonicalConflict)
             }
+            guard replacements.allSatisfy({ value in
+                value.segmentIDs.map { Set($0).count == $0.count } ?? true
+            }) else { throw TranscriptFailure(code: .canonicalConflict) }
         }
         var ids = Set<TranscriptSegmentID>()
         for (index, segment) in document.segments.enumerated() {

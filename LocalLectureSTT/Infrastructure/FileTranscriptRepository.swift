@@ -20,7 +20,7 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
 
     func finalize(at location: SessionLocation, audio: AudioFinalizationResult,
                   control: AudioFinalizationControl) async throws -> [FinalizationStep] {
-        try await transaction(at: location, control: control, requiresWrite: false) { [roots] run in
+        try await transaction(at: location, control: control, requiresWrite: false, audioTracks: audio.audioTracksEvidence) { [roots] run in
             guard audio.location == location, audio.failure == nil, let final = audio.final,
                   let report = audio.media else { throw AudioFinalizationCode.completionEvidence }
             try run.files.verify(final, contents: true)
@@ -132,9 +132,12 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
             try run.observe(name)
             let version = try run.files.readJSON(RetranscriptionRun.self, name)
             try version.validate(at: location, name: name)
+            try run.observe(SessionAudioTracks.path)
+            let sourcePath = try FileAudioTracks.path(version.audioSource, files: run.files)
+            try run.observe(sourcePath)
             guard version.state == .complete, version.durationMs == run.metadata.activeDurationMs.rawValue,
                   let expected = version.baseTranscriptSHA256,
-                  try run.files.fingerprint("audio.m4a").sha256 == version.sourceSHA256 else {
+                  try run.files.fingerprint(sourcePath).sha256 == version.sourceSHA256 else {
                 throw TranscriptFailure(code: .editConflict)
             }
             try TranscriptCanonical.validate(original, sessionID: location.sessionID, duration: run.metadata.activeDurationMs)
@@ -158,7 +161,8 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
             }
             let segments = try version.selection?.replacing(in: original, with: version.segments) ?? version.segments
             let replacement = TranscriptReplacement(runID: id, range: version.selection?.effective,
-                model: version.session.model, languageMode: version.session.languageMode, appliedAt: Date())
+                model: version.session.model, languageMode: version.session.languageMode, appliedAt: Date(),
+                audioSource: version.audioSource, segmentIDs: version.segments.map(\.id))
             let changed = try TranscriptDocument(sessionId: location.sessionID, segments: segments,
                 replacements: (original.replacements ?? []) + [replacement])
             try TranscriptCanonical.validate(changed, sessionID: location.sessionID, duration: run.metadata.activeDurationMs)
@@ -222,6 +226,7 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
 
     private func transaction<T: Sendable>(at location: SessionLocation, control: AudioFinalizationControl,
                                           requiresWrite: Bool = true,
+                                          audioTracks: SessionAudioTracksEvidence? = nil,
                                           body: (TranscriptFileTransaction) async throws -> T) async throws -> T {
         let key = "\(location.rootID.rawValue)/\(location.sessionID.rawValue)"
         guard active.insert(key).inserted else { throw TranscriptFailure(code: .busy) }
@@ -233,7 +238,7 @@ actor FileTranscriptRepository: TranscriptFinalizing, TranscriptEditing, Remaini
         do {
             try control.check()
             let run = try TranscriptFileTransaction(files: FinalizationFileAccess(root: lease.rootURL, location: location),
-                                                     control: control, catalog: catalog, hook: hook)
+                                                     control: control, catalog: catalog, hook: hook, audioTracks: audioTracks)
             try await run.reach(.opened)
             let result = try await body(run)
             try run.validate()
@@ -255,10 +260,14 @@ private final class TranscriptFileTransaction {
     var checkpoint: FinalizationCheckpointDocument
     private enum Observation { case absent, present(FinalizationFileEvidence) }
     private var observations: [String: Observation] = [:]
+    private let audioTracks: SessionAudioTracksEvidence
 
     init(files: FinalizationFileAccess, control: AudioFinalizationControl, catalog: any RecordingCatalogRefreshing,
-         hook: @escaping @Sendable (TranscriptWritePoint) async throws -> Void) throws {
+         hook: @escaping @Sendable (TranscriptWritePoint) async throws -> Void,
+         audioTracks: SessionAudioTracksEvidence? = nil) throws {
         self.files = files; self.control = control; self.catalog = catalog; self.hook = hook
+        self.audioTracks = try audioTracks ?? FileAudioTracks.finalizedEvidence(files)
+        try FileAudioTracks.verify(self.audioTracks, files: files, contents: true)
         let metadataBefore = try files.identity("metadata.json")
         let checkpointBefore = try files.identity(FinalizationFileAccess.checkpoint)
         metadata = try files.readJSON(SessionMetadataDocument.self, "metadata.json")
@@ -282,6 +291,7 @@ private final class TranscriptFileTransaction {
     func validate() throws {
         try control.check()
         try files.validateDirectories()
+        try FileAudioTracks.verify(audioTracks, files: files)
         for (path, observation) in observations {
             switch observation {
             case .absent: guard try files.identity(path) == nil else { throw AudioFinalizationCode.identityChanged }

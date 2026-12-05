@@ -71,11 +71,12 @@ private final class ScopedRecoveryAudioOutputLease: RecoveryAudioOutputLease, @u
 
 struct StorageRecoveryAudioOutputLeaseProvider: RecoveryAudioOutputLeaseProviding {
     let roots: StorageRootManager
+    var secondarySource: RecordingAudioSource? = nil
 
     func acquire(for location: SessionLocation) async throws -> any RecoveryAudioOutputLease {
         let rootLease = try await roots.acquireWriteLease(to: location.rootID)
         do {
-            let outputURL = try Self.validatedRecoveryURL(for: location, rootURL: rootLease.rootURL)
+            let outputURL = try Self.validatedRecoveryURL(for: location, rootURL: rootLease.rootURL, name: secondarySource?.recoveryName ?? "audio.recovery.mov")
             return ScopedRecoveryAudioOutputLease(outputURL: outputURL, rootLease: rootLease)
         } catch {
             await rootLease.release()
@@ -83,7 +84,7 @@ struct StorageRecoveryAudioOutputLeaseProvider: RecoveryAudioOutputLeaseProvidin
         }
     }
 
-    private static func validatedRecoveryURL(for location: SessionLocation, rootURL: URL) throws -> URL {
+    private static func validatedRecoveryURL(for location: SessionLocation, rootURL: URL, name: String) throws -> URL {
         let manager = FileManager.default
         let session = rootURL.appendingPathComponent(location.folderName.rawValue, isDirectory: true)
         let recovery = session.appendingPathComponent("recovery", isDirectory: true)
@@ -103,7 +104,7 @@ struct StorageRecoveryAudioOutputLeaseProvider: RecoveryAudioOutputLeaseProvidin
             }
         }
 
-        let destination = recovery.appendingPathComponent("audio.recovery.mov", isDirectory: false)
+        let destination = recovery.appendingPathComponent(name, isDirectory: false)
         if (try? manager.destinationOfSymbolicLink(atPath: destination.path)) != nil {
             throw AudioRecorderError(.unsafeSessionLayout)
         }
@@ -499,7 +500,7 @@ actor AVAssetWriterBackend: RecoveryAudioWriterBackend {
 
 // MARK: - Recorder lifecycle
 
-private actor AudioRecorderOperationGate {
+actor AudioRecorderOperationGate {
     private var isLocked = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 

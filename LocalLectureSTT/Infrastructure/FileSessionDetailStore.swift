@@ -75,13 +75,17 @@ actor FileSessionDetailStore: SessionDetailStoring {
                 recoveryDamaged = true
                 issues.append(.init(artifact: SpeechRecoveryDocument.path, code: SessionDetailDiagnostics.code(error)))
             }
-            let editable = !recoveryDamaged && speechRecovery?.requiresWork != true && metadata.map { [.completed, .interrupted].contains($0.status) &&
+            var audioTracks: SessionAudioTracks?
+            var invalidTracks = false
+            do { audioTracks = try FileAudioTracks.read(files) }
+            catch { invalidTracks = true; issues.append(.init(artifact: SessionAudioTracks.path, code: SessionDetailDiagnostics.code(error))) }
+            let editable = !invalidTracks && !recoveryDamaged && speechRecovery?.requiresWork != true && metadata.map { [.completed, .interrupted].contains($0.status) &&
                 [.completed, .interrupted].contains($0.captureOutcome) } == true && document != nil &&
                 checkpoint?.sessionId == location.sessionID && checkpoint?.completedSteps.contains(.metadataCompleted) == true
             try files.validateDirectories()
             await lease.release()
             return .init(location: location, metadata: metadata, transcript: document, availableFiles: available,
-                         editable: editable, issues: issues, speechRecovery: speechRecovery)
+                         editable: editable, issues: issues, speechRecovery: speechRecovery, audioTracks: audioTracks)
         } catch { await lease.release(); throw error }
     }
 

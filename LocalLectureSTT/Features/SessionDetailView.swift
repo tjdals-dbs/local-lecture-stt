@@ -173,6 +173,9 @@ struct SessionDetailView: View {
                 Button("재전사 취소") { model.cancelRetranscription() }
             } else if let models = model.models {
                 DisclosureGroup("전체 / 부분 재전사") {
+                    Picker("재전사 입력", selection: $model.retranscriptionSource) {
+                        ForEach(model.audioSources) { Text($0.label).tag($0) }
+                    }
                     ModelSelectionView(models: models)
                     Picker("재전사 언어", selection: $model.retranscriptionLanguage) {
                         Text("한국어").tag(LanguageMode.korean)
@@ -202,6 +205,22 @@ struct SessionDetailView: View {
 
     private var audioControls: some View {
         VStack(spacing: 6) {
+            if model.audioSources.count > 1 {
+                Picker("재생 입력", selection: Binding(get: { model.playbackSource }, set: { source in Task { await model.selectPlaybackSource(source) } })) {
+                    ForEach(model.audioSources) { Text($0.label).tag($0) }
+                }.disabled(model.busy)
+            }
+            if let tracks = model.document?.audioTracks, !tracks.gaps.isEmpty {
+                DisclosureGroup("입력 누락 \(tracks.gaps.count)구간 · 무음으로 시간 보존") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(Array(tracks.gaps.enumerated()), id: \.offset) { _, gap in
+                                Text("\(gap.source.label): \(SessionListRow.duration(gap.startFrame / 48))–\(SessionListRow.duration(gap.endFrame / 48))")
+                            }
+                        }
+                    }.frame(maxHeight: 120)
+                }
+            }
             HStack {
                 Button(model.playback.phase == .playing ? "일시정지" : "재생") { Task { await model.togglePlayback() } }
                     .disabled(model.busy).accessibilityIdentifier("session-audio-play")

@@ -1,6 +1,7 @@
 import Foundation
 
 protocol MicrophoneCapturing: Sendable {
+    func configure(_ inputs: RecordingInputConfiguration) async throws
     func currentLifecycle() async -> CaptureLifecycle
     func start() async throws -> CaptureHandle
     func stop() async
@@ -9,6 +10,9 @@ protocol MicrophoneCapturing: Sendable {
 }
 
 extension MicrophoneCapturing {
+    func configure(_ inputs: RecordingInputConfiguration) async throws {
+        guard inputs == .microphone else { throw CaptureError(.invalidInputConfiguration) }
+    }
     func pause() async throws -> CapturePauseBoundary { throw CaptureError(.startInterrupted) }
     func resume() async throws { throw CaptureError(.startInterrupted) }
 }
@@ -23,6 +27,11 @@ protocol RecordingCatalogRefreshing: Sendable {
 
 protocol AudioRecorderMaking: Sendable {
     func makeRecorder() -> any AudioRecorder
+    func makeRecorder(inputs: RecordingInputConfiguration) -> any AudioRecorder
+}
+
+extension AudioRecorderMaking {
+    func makeRecorder(inputs: RecordingInputConfiguration) -> any AudioRecorder { makeRecorder() }
 }
 
 struct ClosureAudioRecorderFactory: AudioRecorderMaking {
@@ -101,14 +110,17 @@ struct RecordingStartConfiguration: Sendable, Equatable {
     let timeZone: TimeZone
     let modelDescriptor: ModelPackageDescriptor?
     let quality: SpeechQualityPreferences
+    let inputs: RecordingInputConfiguration
 
     init(title: String, languageMode: LanguageMode = .korean, timeZone: TimeZone,
-         modelDescriptor: ModelPackageDescriptor? = nil, quality: SpeechQualityPreferences = .standard) {
+         modelDescriptor: ModelPackageDescriptor? = nil, quality: SpeechQualityPreferences = .standard,
+         inputs: RecordingInputConfiguration = .microphone) {
         self.title = title
         self.languageMode = languageMode
         self.timeZone = timeZone
         self.modelDescriptor = modelDescriptor
         self.quality = quality
+        self.inputs = inputs
     }
 }
 
@@ -185,6 +197,9 @@ struct RecordingSessionSnapshot: Sendable, Equatable {
     var speech: LiveSTTSnapshot = .idle
     var pauseTransitionInFlight = false
     var bookmarkLocation: SessionLocation? = nil
+    var inputs = RecordingInputConfiguration.microphone
+    var missingInputs: [RecordingAudioSource] = []
+    var inputLevels: [RecordingAudioSource: Float] = [:]
     var canPause: Bool { phase == .recording && canStop && !pauseTransitionInFlight }
     var canResume: Bool { phase == .paused && canStop && !pauseTransitionInFlight }
 
@@ -320,6 +335,9 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
     private let roots: any RecordingStorageRootChecking
     private let permission: any MicrophonePermissionAuthorizing
     private let capture: any MicrophoneCapturing
+    private var currentInputs = RecordingInputConfiguration.microphone
+    private var missingInputs: [RecordingAudioSource] = []
+    private var inputLevels: [RecordingAudioSource: Float] = [:]
     private let recorders: any AudioRecorderMaking
     private let repository: any SessionRepository
     private let catalog: any RecordingCatalogRefreshing
@@ -683,6 +701,10 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
             // can invalidate this admission while cleanup suspends.
             await prepareCapture()
             try ensureStartMayContinue(token)
+            try configuration.inputs.validate()
+            currentInputs = configuration.inputs; missingInputs = []; inputLevels = [:]
+            try await capture.configure(configuration.inputs)
+            try ensureStartMayContinue(token)
             for job in Array(speechJobs.values) { await job.waitUntilSettled() }
             try ensureStartMayContinue(token)
             let availableRoot: StorageRootSummary
@@ -698,13 +720,13 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
 
             var permissionStatus = await permission.authorizationStatus()
             try ensureStartMayContinue(token)
-            if permissionStatus == .notDetermined {
+            if configuration.inputs.mode.sources.contains(.microphone), permissionStatus == .notDetermined {
                 permissionStatus = await permission.requestAuthorization()
                 try ensureStartMayContinue(token)
             }
             snapshot = replacingSnapshot(permissionStatus: permissionStatus)
             publishSnapshot()
-            guard permissionStatus == .authorized else {
+            guard !configuration.inputs.mode.sources.contains(.microphone) || permissionStatus == .authorized else {
                 throw RecordingSessionFailure.permission(permissionStatus)
             }
 
@@ -785,7 +807,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
                 title: title,
                 languageMode: configuration.languageMode,
                 createdAt: createdAt,
-                recorder: recorders.makeRecorder(),
+                recorder: recorders.makeRecorder(inputs: configuration.inputs),
                 metadata: preparing
             )
             bookmarkLocation = location
@@ -1451,6 +1473,14 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
                 }
                 guard active?.token == token else { return .failed(.cancelled) }
                 active?.appendedChunks += 1
+                missingInputs = chunk.missingSources
+                func level(_ samples: [Float]) -> Float {
+                    guard !samples.isEmpty else { return 0 }
+                    let rms = sqrt(samples.reduce(0.0) { $0 + Double($1) * Double($1) } / Double(samples.count))
+                    return Float(min(1, max(0, (20 * log10(max(rms, 0.000_001)) + 60) / 60)))
+                }
+                inputLevels[currentInputs.transcriptionSource] = level(chunk.samples)
+                if let source = currentInputs.secondarySource, let samples = chunk.companionSamples { inputLevels[source] = level(samples) }
                 active?.appendedMediaSeconds += Double(chunk.frameCount) / chunk.format.sampleRate
                 resolveCutoffWaiters(token: token)
             }
@@ -1746,6 +1776,7 @@ actor RecordingSessionCoordinator: RecordingSessionCoordinating {
         snapshot.bookmarkLocation = bookmarkLocation?.sessionID == snapshot.sessionID ? bookmarkLocation : nil
         snapshot.pauseTransitionInFlight = pauseTransition != nil
         snapshot.speech = speechSnapshot
+        snapshot.inputs = currentInputs; snapshot.missingInputs = missingInputs; snapshot.inputLevels = inputLevels
         if diagnosticSession != snapshot.sessionID {
             diagnosticIssues = .init(); diagnosticSession = snapshot.sessionID
         }

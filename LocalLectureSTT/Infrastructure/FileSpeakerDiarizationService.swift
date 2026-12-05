@@ -129,6 +129,8 @@ actor FileSpeakerDiarizationService: SpeakerDiarizing {
                       current.durationMs == metadata.activeDurationMs.rawValue, current.revision < Int64.max else { throw DiarizationFailure.conflict }
                 var value = current
                 var transcriptStamp: FinalizationFileEvidence?
+                var tracksStamp: FinalizationFileEvidence?
+                var checksTracks = false
                 switch change {
                 case .rename(let id, let name):
                     guard SpeakerAnalysis.validName(name), let index = value.speakers.firstIndex(where: { $0.id == id }) else { throw DiarizationFailure.invalidResult }
@@ -138,6 +140,9 @@ actor FileSpeakerDiarizationService: SpeakerDiarizing {
                     let transcript = try files.readJSON(TranscriptDocument.self, "transcript.json")
                     try TranscriptCanonical.validate(transcript, sessionID: location.sessionID, duration: metadata.activeDurationMs)
                     guard transcript.segments.contains(segment) else { throw DiarizationFailure.conflict }
+                    tracksStamp = try files.identity(SessionAudioTracks.path); checksTracks = true
+                    let primary = try FileAudioTracks.read(files)?.configuration.transcriptionSource ?? .microphone
+                    guard transcript.usesRecordingSource(for: segment, recordingSource: primary) else { throw DiarizationFailure.conflict }
                     value.overrides.removeAll { $0.segmentID == segment.id }
                     if case .assign(_, let id) = change {
                         guard id == nil || value.speakers.contains(where: { $0.id == id }) else { throw DiarizationFailure.invalidResult }
@@ -148,6 +153,7 @@ actor FileSpeakerDiarizationService: SpeakerDiarizing {
                 try write(value, files: files) {
                     try files.verify(stamp); try files.verify(audio); try files.verify(metadataStamp)
                     if let transcriptStamp { try files.verify(transcriptStamp) }
+                    if checksTracks, try files.identity(SessionAudioTracks.path) != tracksStamp { throw DiarizationFailure.conflict }
                 }
                 await lease.release(); await activity.release(claim)
                 return value

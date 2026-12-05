@@ -1,6 +1,7 @@
 import Foundation
 
 enum UserIssueCode: String, Codable, Sendable, CaseIterable {
+    case systemAudioPermission, systemAudioSource
     case microphonePermission, microphoneRestricted, noInput, microphoneDisconnected, captureFailed
     case storageSelection, storagePermission, storageMissing, diskFull, storageWrite
     case modelMissing, modelCorrupt, modelIncompatible, modelBusy, modelTransfer, modelOperation, modelAccess, modelCapacity
@@ -38,12 +39,14 @@ struct UserIssue: Sendable, Equatable, Identifiable {
     var message: String { "\(title)\n원인: \(cause)\n조치: \(action)\n\(recovery.label)" }
     private var content: (String, String, String) {
         switch code {
+        case .systemAudioPermission: ("시스템 오디오 권한이 필요합니다", "macOS에서 시스템 소리 접근을 허용하지 않았습니다.", "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 허용한 뒤 다시 시도하세요.")
+        case .systemAudioSource: ("선택한 소리를 캡처할 수 없습니다", "선택한 앱이 종료됐거나 시스템 오디오 캡처를 시작하지 못했습니다.", "강의 앱을 열고 앱 목록을 새로고침한 뒤 다시 선택하세요. 이미 저장된 오디오는 보존됩니다.")
         case .bookmarkStorage: ("북마크 저장을 확인하세요", "북마크 파일을 읽거나 변경 내용을 안전하게 저장하지 못했습니다.", "북마크 목록에서 대기 변경을 재시도하거나 파일 접근 권한·저장 공간을 확인하세요. 손상된 파일과 기존 오디오·전사는 보존됩니다.")
         case .microphonePermission: ("마이크 권한이 필요합니다", "앱에 마이크 접근이 허용되지 않았습니다.", "시스템 설정 → 개인정보 보호 및 보안 → 마이크에서 이 앱을 허용한 뒤 다시 시작하세요.")
         case .microphoneRestricted: ("마이크 사용이 제한되었습니다", "시스템 정책으로 마이크 접근이 제한되어 있습니다.", "기기 관리 설정이나 관리자에게 마이크 사용 권한을 확인하세요.")
-        case .noInput: ("마이크 입력이 감지되지 않습니다", "입력이 없거나 음량이 너무 작습니다. 진행 중인 녹음을 자동 중단하지는 않습니다.", "마이크 연결·음소거·입력 음량을 확인하고 입력 레벨이 움직이는지 확인하세요.")
+        case .noInput: ("전사 입력이 감지되지 않습니다", "선택한 전사 입력이 없거나 음량이 너무 작습니다. 진행 중인 녹음을 자동 중단하지는 않습니다.", "선택한 앱의 재생 상태 또는 마이크 연결·음소거·입력 음량을 확인하세요.")
         case .microphoneDisconnected: ("마이크 연결이 변경되었습니다", "사용 중인 입력 장치가 분리되거나 구성이 바뀌었습니다.", "마이크를 다시 연결하고 필수 저장이 끝난 뒤 새 녹음을 시작하세요. 기존 자료는 보존됩니다.")
-        case .captureFailed: ("마이크 입력을 처리할 수 없습니다", "입력 장치 시작 또는 오디오 전달에 실패했습니다.", "마이크 권한과 연결을 확인하고 다른 녹음 앱을 닫은 뒤 다시 시작하세요.")
+        case .captureFailed: ("오디오 입력을 처리할 수 없습니다", "입력 장치 시작 또는 오디오 전달에 실패했습니다.", "선택한 입력의 캡처 권한과 연결·앱 실행 상태를 확인한 뒤 다시 시작하세요.")
         case .storageSelection: ("저장 폴더가 필요합니다", "녹음을 보관할 폴더가 지정되지 않았습니다.", "설정에서 저장 폴더를 선택하세요.")
         case .storagePermission: ("저장 폴더 접근 권한이 필요합니다", "저장 폴더를 읽거나 쓸 수 없습니다.", "설정의 저장 폴더 재승인 또는 다시 선택을 사용하세요. 이전 세션은 복구 안내의 재승인을 사용하세요.")
         case .storageMissing: ("저장 폴더를 찾을 수 없습니다", "폴더가 이동되었거나 외장 저장 장치가 연결되지 않았습니다.", "원래 저장 장치를 연결한 뒤 같은 폴더를 재승인하세요.")
@@ -96,6 +99,8 @@ enum UserIssues {
     }
     static func capture(_ c: CaptureErrorCode) -> UserIssue {
         switch c {
+        case .systemAudioPermissionDenied: .init(code: .systemAudioPermission)
+        case .selectedApplicationUnavailable, .systemAudioUnavailable, .invalidInputConfiguration: .init(code: .systemAudioSource)
         case .permissionNotDetermined, .permissionDenied, .permissionUnavailable: .init(code: .microphonePermission)
         case .permissionRestricted: .init(code: .microphoneRestricted)
         case .noCurrentInputDevice, .activeDeviceDisconnected, .inputRouteChanged, .engineConfigurationChanged: .init(code: .microphoneDisconnected)

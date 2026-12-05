@@ -73,6 +73,7 @@ struct RecordingSessionView: View {
 
     private var configurationView: some View {
         Form {
+            if viewModel.hasAudioSourceSelection { inputSelection }
             TextField("제목 (비우면 날짜와 시각 사용)", text: $viewModel.title)
                 .disabled(!viewModel.actions.canEditConfiguration)
                 .accessibilityIdentifier("recording-title")
@@ -94,10 +95,12 @@ struct RecordingSessionView: View {
             }
             SpeechQualityFields(vocabulary: $viewModel.vocabulary, strategy: $viewModel.decodingStrategy)
                 .disabled(!viewModel.actions.canEditConfiguration)
-            LabeledContent("마이크 권한", value: viewModel.permissionText)
-                .accessibilityIdentifier("microphone-permission-status")
-            if let preview = viewModel.microphonePreview {
-                MicrophonePreviewView(preview: preview, toggle: { await viewModel.toggleMicrophonePreview() })
+            if viewModel.inputMode != .systemAudio {
+                LabeledContent("마이크 권한", value: viewModel.permissionText)
+                    .accessibilityIdentifier("microphone-permission-status")
+                if let preview = viewModel.microphonePreview {
+                    MicrophonePreviewView(preview: preview, toggle: { await viewModel.toggleMicrophonePreview() })
+                }
             }
 
             if let failure = viewModel.snapshot.failure {
@@ -165,6 +168,16 @@ struct RecordingSessionView: View {
             }
             Text(viewModel.snapshot.title ?? "").font(.title3).lineLimit(2)
                 .accessibilityIdentifier("active-recording-title")
+            if viewModel.snapshot.inputs.mode != .microphone {
+                ForEach(viewModel.snapshot.inputs.mode.sources) { source in
+                    HStack {
+                        Text(source.label + (source == viewModel.snapshot.inputs.transcriptionSource ? " · 전사" : " · 녹음"))
+                        ProgressView(value: Double(viewModel.snapshot.inputLevels[source] ?? 0), total: 1)
+                        Text(viewModel.snapshot.missingInputs.contains(source) ? "입력 누락 · 무음으로 시간 보존" : "입력 수신")
+                            .frame(width: 220, alignment: .leading)
+                    }.font(.caption).frame(height: 24)
+                }
+            }
             HStack {
                 Text(viewModel.snapshot.microphoneDisplayName ?? "마이크 확인 중").font(.caption)
                 if let startedAt = viewModel.snapshot.recordingStartedAt?.value {
@@ -178,6 +191,30 @@ struct RecordingSessionView: View {
             }
 
         }
+    }
+
+    private var inputSelection: some View {
+        Group {
+            Picker("녹음 입력", selection: $viewModel.inputMode) {
+                ForEach(RecordingInputMode.allCases) { Text($0.label).tag($0) }
+            }
+            if viewModel.inputMode != .microphone {
+                Picker("시스템 소리", selection: $viewModel.selectedAudioApplication) {
+                    Text("전체 시스템 (이 앱 제외)").tag(Int32?.none)
+                    ForEach(viewModel.audioApplications) { Text($0.name).tag(Optional($0.processID)) }
+                }
+                Button("권한 확인 및 앱 목록 새로고침") { Task { await viewModel.refreshAudioApplications() } }
+                    .disabled(viewModel.loadingAudioApplications)
+                if let error = viewModel.audioSourceError { Text(error).font(.caption).foregroundStyle(.orange) }
+                Text("앱 선택은 탭 단위가 아닙니다. 처음에는 macOS의 화면 및 시스템 오디오 녹음 권한이 필요합니다.").font(.caption)
+            }
+            if viewModel.inputMode == .both {
+                Picker("실시간 전사 입력", selection: $viewModel.transcriptionSource) {
+                    ForEach(RecordingAudioSource.allCases) { Text($0.label).tag($0) }
+                }
+                Text("두 오디오는 따로 저장됩니다. 마이크에 강의 소리가 다시 들어가지 않도록 이어폰 사용을 권장합니다.").font(.caption)
+            }
+        }.disabled(!viewModel.actions.canEditConfiguration)
     }
 
     private func resultView(title: String, systemImage: String, detail: String) -> some View {

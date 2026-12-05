@@ -16,6 +16,7 @@ struct RetranscriptionRun: Codable, Sendable, Equatable, Identifiable {
     var failure: String?
     var selection: RetranscriptionSelection? = nil
     var baseTranscriptSHA256: String? = nil
+    var audioSource: RecordingAudioSource? = nil
     var totalMs: Int64 { selection.map { $0.effective.end - $0.effective.start } ?? durationMs }
     var stem: String { "retranscript-\(id.uuidString.lowercased())" }
     static func id(from name: String) -> UUID? {
@@ -60,11 +61,20 @@ protocol Retranscribing: Sendable {
     func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
              selection: RetranscriptionSelection?,
              progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun
+    func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
+             selection: RetranscriptionSelection?, audioSource: RecordingAudioSource?,
+             progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun
     func apply(_ run: RetranscriptionRun, at location: SessionLocation) async throws
     func reveal(_ run: RetranscriptionRun, at location: SessionLocation) async throws
 }
 
 extension Retranscribing {
+    func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
+             selection: RetranscriptionSelection?, audioSource: RecordingAudioSource?,
+             progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun {
+        guard audioSource == nil || audioSource == .microphone else { throw SessionDetailFailure.unavailable }
+        return try await run(at: location, model: model, language: language, selection: selection, progress: progress)
+    }
     func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
              progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun {
         try await run(at: location, model: model, language: language, selection: nil, progress: progress)

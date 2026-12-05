@@ -545,6 +545,40 @@ extension TranscriptionQualityTests {
         XCTAssertEqual(try f.bytes(), before)
     }
 
+    func testT32SecondaryAudioFullAndPartialRetranscriptionKeepSourcesAndBackups() async throws {
+        for partial in [false, true] {
+            let f = try await DetailFixture.make(), other = try await FinalizationFixture.make(frequency: 1320)
+            addTeardownBlock { try await f.database.close(); f.audio.clean(); other.clean() }
+            let configuration = RecordingInputConfiguration(mode: .both, transcriptionSource: .systemAudio)
+            try Data(contentsOf: other.url(FinalizationFileAccess.source)).write(to: f.audio.url("recovery/audio.microphone.mov"))
+            try JSONEncoder().encode(SessionAudioTracks(sessionID: f.audio.location.sessionID, configuration: configuration))
+                .write(to: f.audio.url(SessionAudioTracks.path))
+            try await FileSeparatedAudioFinalizer(roots: f.audio.roots).finalize(at: f.audio.location, control: .init())
+            let files = try FinalizationFileAccess(root: f.audio.root, location: f.audio.location)
+            let secondary = try files.fingerprint("audio.microphone.m4a")
+            let before = try f.bytes(), sidecar = try Data(contentsOf: f.audio.url(SessionAudioTracks.path))
+            let original = try files.readJSON(TranscriptDocument.self, "transcript.json")
+            let selection = partial ? try RetranscriptionSelection.resolve(.init(100, 300), in: original, duration: 2000) : nil
+            let engine = try QualityEngine()
+            let service = FileRetranscriptionService(roots: f.audio.roots, activity: f.activity, transcripts: f.transcripts)
+            let result = try await service.run(at: f.audio.location, model: qualityModel(engine), language: .korean,
+                selection: selection, audioSource: .microphone, progress: { _ in })
+            XCTAssertEqual(result.state, .complete); XCTAssertEqual(result.audioSource, .microphone)
+            XCTAssertEqual(result.sourceSHA256, secondary.sha256)
+            XCTAssertNotEqual(result.sourceSHA256, try files.fingerprint("audio.m4a").sha256)
+            if partial { XCTAssertEqual(try f.bytes(), before); try await service.apply(result, at: f.audio.location) }
+            let current = try files.readJSON(TranscriptDocument.self, "transcript.json")
+            XCTAssertEqual(current.replacements?.last?.audioSource, .microphone)
+            XCTAssertEqual(try Data(contentsOf: f.audio.url("transcript-before-\(result.id.uuidString.lowercased()).json")), before["transcript.json"])
+            XCTAssertEqual(try files.fingerprint("audio.microphone.m4a"), secondary)
+            XCTAssertEqual(try Data(contentsOf: f.audio.url("audio.m4a")), before["audio.m4a"])
+            XCTAssertEqual(try Data(contentsOf: f.audio.url(SessionAudioTracks.path)), sidecar)
+            let requests = await engine.requests; XCTAssertFalse(requests.isEmpty)
+            let reloaded = try await f.store.load(f.audio.location)
+            XCTAssertEqual(reloaded.audioTracks?.configuration, configuration); XCTAssertTrue(reloaded.editable)
+        }
+    }
+
     private func qualityModel(_ engine: any STTEngine) throws -> RecordingSpeechModel {
         let options = try STTInferenceOptions(quality: .init(strategy: .accuracy, vocabulary: "고유값"))
         return .init(engine: engine, configuration: try STTTestFixture.model(options: options),
@@ -858,5 +892,253 @@ extension TranscriptionQualityTests {
         XCTAssertEqual(try Data(contentsOf: f.audio.url("transcript-before-\(run.id.uuidString.lowercased()).json")), before["transcript.json"])
         let rendered = try TranscriptRenderer.render(XCTUnwrap(vm.document?.transcript), metadata: XCTUnwrap(vm.document?.metadata))
         XCTAssertEqual(try f.bytes()["transcript.md"], rendered.markdown)
+    }
+}
+
+extension TranscriptionQualityTests {
+    @MainActor func testT32SecondaryRetranscriptMustNotInheritPrimarySpeakerLabels() async throws {
+        try await checkSecondarySpeakerProvenance(damageManifest: false)
+    }
+
+    @MainActor func testT32DamagedManifestCannotRestorePrimarySpeakerLabelsForOtherInput() async throws {
+        try await checkSecondarySpeakerProvenance(damageManifest: true)
+    }
+
+    @MainActor private func checkSecondarySpeakerProvenance(damageManifest: Bool) async throws {
+        for partial in [false, true] {
+            let f = try await DetailFixture.make(), other = try await FinalizationFixture.make(frequency: 1320)
+            addTeardownBlock { try await f.database.close(); f.audio.clean(); other.clean() }
+            let configuration = RecordingInputConfiguration(mode: .both, transcriptionSource: .systemAudio)
+            try Data(contentsOf: other.url(FinalizationFileAccess.source)).write(to: f.audio.url("recovery/audio.microphone.mov"))
+            try JSONEncoder().encode(SessionAudioTracks(sessionID: f.audio.location.sessionID, configuration: configuration))
+                .write(to: f.audio.url(SessionAudioTracks.path))
+            try await FileSeparatedAudioFinalizer(roots: f.audio.roots).finalize(at: f.audio.location, control: .init())
+            let original = try rangedDocument(f.audio.location.sessionID)
+            try JSONEncoder().encode(original).write(to: f.audio.url("transcript.json"))
+            try await f.store.regenerate(f.audio.location)
+            let diarizer = FileSpeakerDiarizationService(roots: f.audio.roots, activity: f.activity,
+                backend: SpeakerTestBackend(turns: [.init(speaker: "system-speaker", startMs: 0, endMs: 2000)]))
+            let descriptor = try XCTUnwrap(BundledModelCatalogLoader().load().entries.first { FluidSpeakerProfile.supports($0) })
+            let analysis = try await diarizer.analyze(at: f.audio.location, model: descriptor)
+            var named = try await diarizer.edit(at: f.audio.location, expected: analysis, change: .rename(id: "A", name: "시스템 강사"))
+            named = try await diarizer.edit(at: f.audio.location, expected: named,
+                change: .assign(segment: original.segments[0], speakerID: "A"))
+            let before = try f.bytes(), speakerBytes = try Data(contentsOf: f.audio.url(named.filename))
+            let secondaryBytes = try Data(contentsOf: f.audio.url("audio.microphone.m4a"))
+            let service = FileRetranscriptionService(roots: f.audio.roots, activity: f.activity, transcripts: f.transcripts)
+            let selection = partial ? try RetranscriptionSelection.resolve(.init(650, 900), in: original, duration: 2000) : nil
+            let run = try await service.run(at: f.audio.location, model: qualityModel(QualityEngine()), language: .korean,
+                selection: selection, audioSource: .microphone, progress: { _ in })
+            XCTAssertEqual(run.state, .complete)
+            if partial { XCTAssertEqual(try f.bytes(), before); try await service.apply(run, at: f.audio.location) }
+            let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), retranscriber: service, diarizer: diarizer)
+            _ = await vm.select(try await f.catalog.orderedItems()[0])
+            let segment = try XCTUnwrap(vm.displayedSegments.first { $0.id == run.segments.first?.id })
+            XCTAssertEqual(vm.document?.transcript?.replacements?.last?.audioSource, .microphone)
+            XCTAssertEqual(vm.document?.transcript?.replacements?.last?.segmentIDs, run.segments.map(\.id))
+            XCTAssertEqual(vm.speakerLabel(segment), "미확인"); XCTAssertFalse(vm.speakerSourceMatches(segment))
+            if damageManifest {
+                let manifestURL = f.audio.url(SessionAudioTracks.path), manifest = try Data(contentsOf: manifestURL)
+                let preserved = try f.bytes()
+                let damaged = Data("{".utf8)
+                try damaged.write(to: manifestURL)
+                await vm.refresh()
+                XCTAssertEqual(vm.document?.editable, false)
+                XCTAssertTrue(vm.document?.issues.contains { $0.artifact == SessionAudioTracks.path } == true)
+                XCTAssertNil(vm.speakerRecordingSource)
+                XCTAssertTrue(vm.showsSpeakers)
+                let current = try XCTUnwrap(vm.displayedSegments.first { $0.id == segment.id })
+                XCTAssertEqual(vm.speakerLabel(current), "미확인", "partial=\(partial)")
+                XCTAssertFalse(vm.speakerSourceMatches(current))
+                // Read-only presentation and rejected edits do not repair or
+                // replace any source, transcript, speaker or damaged sidecar.
+                do {
+                    _ = try await diarizer.edit(at: f.audio.location, expected: named,
+                        change: .assign(segment: current, speakerID: "A"))
+                    XCTFail("A damaged manifest must not authorize a speaker edit")
+                } catch {}
+                XCTAssertEqual(try f.bytes(), preserved)
+                XCTAssertEqual(try Data(contentsOf: manifestURL), damaged)
+                XCTAssertEqual(try Data(contentsOf: f.audio.url(named.filename)), speakerBytes)
+                XCTAssertEqual(try Data(contentsOf: f.audio.url("audio.microphone.m4a")), secondaryBytes)
+                // Restore only the synthetic fault and confirm the same analysis
+                // and its earlier manual assignment are available unchanged.
+                try manifest.write(to: manifestURL)
+                await vm.refresh()
+                XCTAssertEqual(vm.speakerRecordingSource, .systemAudio)
+                XCTAssertEqual(vm.speakerAnalysis, named)
+            }
+            if partial {
+                XCTAssertEqual(vm.speakerLabel(try XCTUnwrap(vm.displayedSegments.first)), "시스템 강사")
+                XCTAssertEqual(vm.displayedSegments.first, original.segments.first)
+                XCTAssertEqual(vm.displayedSegments.last?.id, original.segments.last?.id)
+            }
+            // A direct API call cannot bypass the UI's input-source guard.
+            do { _ = try await diarizer.edit(at: f.audio.location, expected: named, change: .assign(segment: segment, speakerID: "A")); XCTFail() }
+            catch { XCTAssertEqual(error as? DiarizationFailure, .conflict) }
+            try await f.store.updateText(f.audio.location, segment: segment.id, expected: segment.text, text: "마이크 수동 수정")
+            await vm.refresh()
+            let edited = try XCTUnwrap(vm.displayedSegments.first { $0.id == segment.id })
+            XCTAssertEqual(vm.speakerLabel(edited), "미확인")
+            XCTAssertEqual(try Data(contentsOf: f.audio.url(named.filename)), speakerBytes)
+            XCTAssertEqual(try Data(contentsOf: f.audio.url("audio.m4a")), before["audio.m4a"])
+            XCTAssertEqual(try Data(contentsOf: f.audio.url("audio.microphone.m4a")), secondaryBytes)
+            XCTAssertEqual(try Data(contentsOf: f.audio.url("transcript-before-\(run.id.uuidString.lowercased()).json")), before["transcript.json"])
+            // A later replacement from the original input may use its speaker
+            // analysis again; older microphone replacements must not mask it.
+            let back = try await service.run(at: f.audio.location, model: qualityModel(QualityEngine()), language: .korean,
+                selection: nil, audioSource: .systemAudio, progress: { _ in })
+            XCTAssertEqual(back.state, .complete)
+            await vm.refresh()
+            XCTAssertEqual(vm.speakerLabel(try XCTUnwrap(vm.displayedSegments.first)), "시스템 강사")
+            XCTAssertEqual(try Data(contentsOf: f.audio.url(named.filename)), speakerBytes)
+        }
+    }
+
+    func testT32ReplacementIDsPreserveOverlappingAndZeroDurationProvenance() throws {
+        let session = SessionID(), model = try qualityModel(QualityEngine())
+        let rows = try [(0, 1000), (0, 1000), (1000, 1000)].enumerated().map { i, bounds in
+            try TranscriptSegment(id: .init(), sequence: .init(Int64(i)), startMs: .init(Int64(bounds.0)),
+                endMs: .init(Int64(bounds.1)), originalText: "row", text: "row", language: .init("ko"))
+        }
+        var replacement = TranscriptReplacement(runID: UUID(), range: try .init(0, 1000), model: model.configuration,
+            languageMode: .korean, appliedAt: Date(), audioSource: .microphone, segmentIDs: [rows[0].id, rows[2].id])
+        let document = try TranscriptDocument(sessionId: session, segments: rows, replacements: [replacement])
+        XCTAssertEqual(rows.map { document.usesRecordingSource(for: $0, recordingSource: .systemAudio) }, [false, true, false])
+        XCTAssertEqual(try JSONDecoder().decode(TranscriptDocument.self, from: JSONEncoder().encode(document)), document)
+        replacement.segmentIDs = nil
+        let legacy = try TranscriptDocument(sessionId: session, segments: rows, replacements: [replacement])
+        XCTAssertTrue(rows.allSatisfy { !legacy.usesRecordingSource(for: $0, recordingSource: .systemAudio) })
+    }
+
+    @MainActor func testT32LegacyPartialEndPointCannotAcquirePrimarySpeakerAssignment() async throws {
+        let f = try await DetailFixture.make(), other = try await FinalizationFixture.make(frequency: 1320)
+        addTeardownBlock { try await f.database.close(); f.audio.clean(); other.clean() }
+        try Data(contentsOf: other.url(FinalizationFileAccess.source)).write(to: f.audio.url("recovery/audio.microphone.mov"))
+        try JSONEncoder().encode(SessionAudioTracks(sessionID: f.audio.location.sessionID,
+            configuration: .init(mode: .both, transcriptionSource: .systemAudio))).write(to: f.audio.url(SessionAudioTracks.path))
+        try await FileSeparatedAudioFinalizer(roots: f.audio.roots).finalize(at: f.audio.location, control: .init())
+        let diarizer = FileSpeakerDiarizationService(roots: f.audio.roots, activity: f.activity,
+            backend: SpeakerTestBackend(turns: [.init(speaker: "system-speaker", startMs: 0, endMs: 2000)]))
+        let descriptor = try XCTUnwrap(BundledModelCatalogLoader().load().entries.first { FluidSpeakerProfile.supports($0) })
+        let analysis = try await diarizer.analyze(at: f.audio.location, model: descriptor)
+        let named = try await diarizer.edit(at: f.audio.location, expected: analysis, change: .rename(id: "A", name: "시스템 강사"))
+        let model = try qualityModel(QualityEngine())
+        let rows = try [(0, 1000), (1000, 1000), (1200, 1800)].enumerated().map { i, bounds in
+            try TranscriptSegment(id: .init(), sequence: .init(Int64(i)), startMs: .init(Int64(bounds.0)),
+                endMs: .init(Int64(bounds.1)), originalText: "마이크 원문", text: "마이크 수동 수정", language: .init("ko"))
+        }
+        let full = TranscriptReplacement(runID: UUID(), range: nil, model: model.configuration,
+            languageMode: .korean, appliedAt: Date(), audioSource: .microphone)
+        let original = try TranscriptDocument(sessionId: f.audio.location.sessionID, segments: rows, replacements: [full])
+        let originalBytes = try JSONEncoder().encode(original)
+        try originalBytes.write(to: f.audio.url("transcript.json"))
+        try await f.store.regenerate(f.audio.location)
+        let selection = try RetranscriptionSelection.resolve(.init(0, 1000), in: original, duration: 2000)
+        XCTAssertEqual(selection.segmentIDs, [rows[0].id])
+        XCTAssertFalse(selection.segmentIDs.contains(rows[1].id))
+        let service = FileRetranscriptionService(roots: f.audio.roots, activity: f.activity, transcripts: f.transcripts)
+        let run = try await service.run(at: f.audio.location, model: model, language: .korean,
+            selection: selection, audioSource: .systemAudio, progress: { _ in })
+        XCTAssertEqual(run.state, .complete)
+        try await service.apply(run, at: f.audio.location)
+        let applied = try JSONDecoder().decode(TranscriptDocument.self, from: Data(contentsOf: f.audio.url("transcript.json")))
+        XCTAssertEqual(applied.segments.first { $0.id == rows[1].id }?.text, rows[1].text)
+        // Reproduce the format written before exact replacement IDs existed,
+        // using the real selection and application above, not a fabricated range.
+        var history = try XCTUnwrap(applied.replacements)
+        history[history.count - 1].segmentIDs = nil
+        let legacy = try TranscriptDocument(sessionId: original.sessionId, segments: applied.segments, replacements: history)
+        try JSONEncoder().encode(legacy).write(to: f.audio.url("transcript.json"))
+        try await f.store.regenerate(f.audio.location)
+        let preserved = try f.bytes(), speakerBytes = try Data(contentsOf: f.audio.url(named.filename))
+        let secondaryBytes = try Data(contentsOf: f.audio.url("audio.microphone.m4a"))
+        let manifestBytes = try Data(contentsOf: f.audio.url(SessionAudioTracks.path))
+        let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), retranscriber: service, diarizer: diarizer)
+        _ = await vm.select(try await f.catalog.orderedItems()[0])
+        let endpoint = try XCTUnwrap(vm.displayedSegments.first { $0.id == rows[1].id })
+        XCTAssertTrue(vm.canEdit)
+        XCTAssertFalse(vm.speakerSourceMatches(endpoint))
+        XCTAssertEqual(vm.speakerLabel(endpoint), "미확인")
+        XCTAssertEqual(vm.speakerLabel(try XCTUnwrap(vm.displayedSegments.first)), "시스템 강사")
+        for edit in [SpeakerAnalysisEdit.assign(segment: endpoint, speakerID: "A"), .automatic(segment: endpoint)] {
+            do { _ = try await diarizer.edit(at: f.audio.location, expected: named, change: edit); XCTFail() }
+            catch { XCTAssertEqual(error as? DiarizationFailure, .conflict) }
+        }
+        XCTAssertEqual(try f.bytes(), preserved)
+        XCTAssertEqual(try Data(contentsOf: f.audio.url(named.filename)), speakerBytes)
+        XCTAssertEqual(try Data(contentsOf: f.audio.url("audio.microphone.m4a")), secondaryBytes)
+        XCTAssertEqual(try Data(contentsOf: f.audio.url(SessionAudioTracks.path)), manifestBytes)
+        XCTAssertEqual(try Data(contentsOf: f.audio.url("transcript-before-\(run.id.uuidString.lowercased()).json")), originalBytes)
+    }
+
+    @MainActor func testT32MissingLegacyTracksStillAllowsMicrophoneSpeakerEdits() async throws {
+        let f = try await DetailFixture.make()
+        addTeardownBlock { try await f.database.close(); f.audio.clean() }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.audio.url(SessionAudioTracks.path).path))
+        let diarizer = FileSpeakerDiarizationService(roots: f.audio.roots, activity: f.activity,
+            backend: SpeakerTestBackend(turns: [.init(speaker: "teacher", startMs: 0, endMs: 2000)]))
+        let descriptor = try XCTUnwrap(BundledModelCatalogLoader().load().entries.first { FluidSpeakerProfile.supports($0) })
+        let analysis = try await diarizer.analyze(at: f.audio.location, model: descriptor)
+        let named = try await diarizer.edit(at: f.audio.location, expected: analysis, change: .rename(id: "A", name: "마이크 강사"))
+        let preserved = try f.bytes()
+        let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), diarizer: diarizer)
+        _ = await vm.select(try await f.catalog.orderedItems()[0])
+        let segment = try XCTUnwrap(vm.displayedSegments.first)
+        XCTAssertEqual(vm.speakerRecordingSource, .microphone)
+        XCTAssertTrue(vm.speakerSourceMatches(segment))
+        XCTAssertEqual(vm.speakerLabel(segment), "마이크 강사")
+        let manual = try await diarizer.edit(at: f.audio.location, expected: named, change: .assign(segment: segment, speakerID: "A"))
+        await vm.refresh()
+        XCTAssertEqual(vm.speakerAnalysis, manual)
+        XCTAssertEqual(vm.speakerLabel(segment), "마이크 강사")
+        XCTAssertEqual(try f.bytes(), preserved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: f.audio.url(SessionAudioTracks.path).path))
+    }
+
+    @MainActor func testT32ExactReplacementIDsKeepExplicitZeroEndPointSource() async throws {
+        let f = try await DetailFixture.make(), other = try await FinalizationFixture.make(frequency: 1320)
+        addTeardownBlock { try await f.database.close(); f.audio.clean(); other.clean() }
+        let session = f.audio.location.sessionID, model = try qualityModel(QualityEngine())
+        try Data(contentsOf: other.url(FinalizationFileAccess.source)).write(to: f.audio.url("recovery/audio.microphone.mov"))
+        try JSONEncoder().encode(SessionAudioTracks(sessionID: session,
+            configuration: .init(mode: .both, transcriptionSource: .systemAudio))).write(to: f.audio.url(SessionAudioTracks.path))
+        try await FileSeparatedAudioFinalizer(roots: f.audio.roots).finalize(at: f.audio.location, control: .init())
+        let diarizer = FileSpeakerDiarizationService(roots: f.audio.roots, activity: f.activity,
+            backend: SpeakerTestBackend(turns: [.init(speaker: "teacher", startMs: 0, endMs: 2000)]))
+        let descriptor = try XCTUnwrap(BundledModelCatalogLoader().load().entries.first { FluidSpeakerProfile.supports($0) })
+        var analysis = try await diarizer.analyze(at: f.audio.location, model: descriptor)
+        let row = try TranscriptSegment(id: .init(), sequence: .init(0), startMs: .init(1000), endMs: .init(1000),
+            originalText: "끝", text: "수정한 끝", language: .init("ko"))
+        let seed = try TranscriptDocument(sessionId: session, segments: [row])
+        let selection = try RetranscriptionSelection.resolve(.init(0, 1000), in: seed, duration: 2000,
+            explicitlySelectedSegmentIDs: [row.id])
+        XCTAssertEqual(selection.segmentIDs, [row.id])
+        for source in RecordingAudioSource.allCases {
+            let full = TranscriptReplacement(runID: UUID(), range: nil, model: model.configuration,
+                languageMode: .korean, appliedAt: Date(), audioSource: .microphone)
+            let replacement = TranscriptReplacement(runID: UUID(), range: selection.effective, model: model.configuration,
+                languageMode: .korean, appliedAt: Date(), audioSource: source, segmentIDs: [row.id])
+            let document = try TranscriptDocument(sessionId: session, segments: [row], replacements: [full, replacement])
+            XCTAssertEqual(document.usesRecordingSource(for: row, recordingSource: .systemAudio), source == .systemAudio)
+            try JSONEncoder().encode(document).write(to: f.audio.url("transcript.json"))
+            try await f.store.regenerate(f.audio.location)
+            let preserved = try f.bytes()
+            if source == .systemAudio {
+                analysis = try await diarizer.edit(at: f.audio.location, expected: analysis,
+                    change: .assign(segment: row, speakerID: "A"))
+                let vm = SessionDetailViewModel(store: f.store, player: QualityPlayback(), diarizer: diarizer)
+                _ = await vm.select(try await f.catalog.orderedItems()[0])
+                XCTAssertTrue(vm.speakerSourceMatches(row))
+                XCTAssertEqual(vm.speakerLabel(row), "화자 A")
+                analysis = try await diarizer.edit(at: f.audio.location, expected: analysis, change: .automatic(segment: row))
+                await vm.refresh()
+                XCTAssertEqual(vm.speakerLabel(row), "미확인")
+            } else {
+                do { _ = try await diarizer.edit(at: f.audio.location, expected: analysis, change: .assign(segment: row, speakerID: "A")); XCTFail() }
+                catch { XCTAssertEqual(error as? DiarizationFailure, .conflict) }
+            }
+            XCTAssertEqual(try f.bytes(), preserved)
+        }
     }
 }

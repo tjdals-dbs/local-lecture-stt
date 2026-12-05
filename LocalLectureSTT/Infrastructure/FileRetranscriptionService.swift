@@ -61,6 +61,11 @@ actor FileRetranscriptionService: Retranscribing {
     func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
              selection: RetranscriptionSelection? = nil,
              progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun {
+        try await run(at: location, model: model, language: language, selection: selection, audioSource: nil, progress: progress)
+    }
+    func run(at location: SessionLocation, model: RecordingSpeechModel, language: LanguageMode,
+             selection: RetranscriptionSelection?, audioSource: RecordingAudioSource?,
+             progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun {
         guard !running else { throw SessionDetailFailure.busy }
         running = true
         defer { running = false }
@@ -69,7 +74,7 @@ actor FileRetranscriptionService: Retranscribing {
             let lease = try await roots.acquireWriteLease(to: location.rootID)
             do {
                 let files = try FinalizationFileAccess(root: lease.rootURL, location: location, allowMissingRecovery: true)
-                let result = try await process(files: files, model: model, language: language, selection: selection, progress: progress)
+                let result = try await process(files: files, model: model, language: language, selection: selection, audioSource: audioSource, progress: progress)
                 if result.state == .complete, selection == nil {
                     try Task.checkCancellation()
                     _ = try await transcripts.applyRetranscription(result.id, at: location)
@@ -87,7 +92,7 @@ actor FileRetranscriptionService: Retranscribing {
         } catch { await activity.release(claim); throw error }
     }
     private func process(files: FinalizationFileAccess, model: RecordingSpeechModel, language: LanguageMode,
-                         selection: RetranscriptionSelection?,
+                         selection: RetranscriptionSelection?, audioSource: RecordingAudioSource?,
                          progress: @escaping @Sendable (RetranscriptionRun) async -> Void) async throws -> RetranscriptionRun {
         try Task.checkCancellation()
         let metadataBefore = try files.identity("metadata.json")
@@ -105,7 +110,8 @@ actor FileRetranscriptionService: Retranscribing {
             try recovery.validate(metadata: metadata)
             guard !recovery.summary.requiresWork else { throw SessionDetailFailure.notFinalized }
         } else if metadata.transcript.recovery != nil { throw TranscriptFailure(code: .missingCanonical) }
-        let audio = try files.fingerprint("audio.m4a")
+        let tracksStamp = try files.identity(SessionAudioTracks.path)
+        let audio = try files.fingerprint(FileAudioTracks.path(audioSource, files: files))
         let base = try files.fingerprint("transcript.json")
         let original = try files.readJSON(TranscriptDocument.self, "transcript.json")
         try files.verify(base)
@@ -121,11 +127,12 @@ actor FileRetranscriptionService: Retranscribing {
         var run = RetranscriptionRun(schemaVersion: 1, id: UUID(), sessionID: metadata.sessionId, createdAt: Date(),
             session: session, modelSettings: model.settings, sourceSHA256: audio.sha256,
             durationMs: metadata.activeDurationMs.rawValue, processedMs: 0, state: .processing, segments: [],
-            selection: selection, baseTranscriptSHA256: base.sha256)
+            selection: selection, baseTranscriptSHA256: base.sha256, audioSource: audioSource)
         let path = run.stem + ".json"
         guard try files.identity(path) == nil else { throw SessionDetailFailure.conflict }
         var owned: FinalizationFileEvidence?
         func save(_ value: RetranscriptionRun) throws {
+            guard try files.identity(SessionAudioTracks.path) == tracksStamp else { throw AudioFinalizationCode.identityChanged }
             try files.verify(audio); try files.verify(metadataStamp); try files.verify(base)
             guard try files.identity(path) == owned else { throw AudioFinalizationCode.identityChanged }
             try value.validate(at: files.location, name: path)
@@ -136,7 +143,7 @@ actor FileRetranscriptionService: Retranscribing {
         }
         func exports(_ value: RetranscriptionRun) throws {
             try files.verify(audio); try files.verify(metadataStamp)
-            let notice = "[\(value.selection == nil ? "전체" : "부분") 재전사: \(value.state.rawValue), 처리 \(value.processedMs)/\(value.totalMs) ms]\n"
+            let notice = "[\(value.selection == nil ? "전체" : "부분") 재전사: \(value.state.rawValue), 입력 \(value.audioSource?.label ?? "녹음 당시 전사 입력"), 처리 \(value.processedMs)/\(value.totalMs) ms]\n"
             let body = value.segments.map { "[\(TranscriptRenderer.timestamp($0.startMs))] \($0.text)" }.joined(separator: "\n")
             let text = notice + body + "\n"
             let provenance = String(decoding: try JSONEncoder().encode(value.session), as: UTF8.self)

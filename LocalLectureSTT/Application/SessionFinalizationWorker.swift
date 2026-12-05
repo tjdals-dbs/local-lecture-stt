@@ -1,18 +1,33 @@
 import Foundation
 
+protocol SessionAudioTracksFinalizing: Sendable {
+    func finalize(at location: SessionLocation, control: AudioFinalizationControl) async throws -> SessionAudioTracksEvidence
+}
+
 /// The same serial queue owns audio and transcript work for live Stop and T09
 /// recovery. Explicit cancellation stops optional transcript work before quit
 /// joins the recording owner's essential STT/journal cleanup.
 struct SessionFinalizationWorker: AudioFinalizationWorking {
     let audio: any AudioFinalizationWorking
     let transcripts: any TranscriptFinalizing
+    var tracks: (any SessionAudioTracksFinalizing)? = nil
     var settleSpeech: @Sendable (SessionLocation, AudioFinalizationControl) async throws -> Void = { _, _ in }
     var gapRepair: (any SpeechGapRepairing)? = nil
     var didRepairSpeech: @Sendable (SessionLocation, SpeechRecoverySummary) async -> Void = { _, _ in }
 
     func finalize(_ request: AudioFinalizationRequest, control: AudioFinalizationControl,
                   progress: @escaping @Sendable (AudioFinalizationPhase) async -> Void) async -> AudioFinalizationResult {
-        let result = await audio.finalize(request, control: control, progress: progress)
+        let tracksEvidence: SessionAudioTracksEvidence?
+        do { tracksEvidence = try await tracks?.finalize(at: request.location, control: control) }
+        catch {
+            let code = (error as? AudioFinalizationCode) ?? .persistence
+            control.fail(code)
+            return .init(location: request.location, phase: .failed, failure: code, warnings: ["audioTracks"],
+                media: nil, source: nil, final: nil, completedSteps: [], retainedPaths: ["recovery", SessionAudioTracks.path],
+                presentPaths: [], recoveryWasRemoved: false)
+        }
+        var result = await audio.finalize(request, control: control, progress: progress)
+        result.audioTracksEvidence = tracksEvidence
         guard result.failure == nil else { return result }
         do {
             await progress(.compactingTranscript)
@@ -49,6 +64,7 @@ struct SessionFinalizationWorker: AudioFinalizationWorking {
         .init(location: result.location, phase: phase, failure: failure, warnings: result.warnings,
               media: result.media, source: result.source, final: result.final, completedSteps: steps,
               retainedPaths: result.retainedPaths, presentPaths: result.presentPaths,
-              recoveryWasRemoved: result.recoveryWasRemoved, transcriptFailure: transcriptFailure)
+              recoveryWasRemoved: result.recoveryWasRemoved, transcriptFailure: transcriptFailure,
+              audioTracksEvidence: result.audioTracksEvidence)
     }
 }

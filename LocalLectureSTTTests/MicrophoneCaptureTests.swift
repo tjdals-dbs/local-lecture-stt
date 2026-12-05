@@ -4,6 +4,82 @@ import XCTest
 @testable import LocalLectureSTT
 
 final class MicrophoneCaptureTests: XCTestCase {
+    func testT32StopTailFailuresPreserveFirstErrorAndAcceptedPCMWithoutAnActorHop() async throws {
+        for mode in T32StopTailCaptureDriver.Mode.allCases where mode != .normal {
+            // Immediate callbacks at flush return exercise the actor scheduling
+            // race directly; no sleep/yield gives fail() a head start.
+            for _ in 0..<10 {
+                let driver = T32StopTailCaptureDriver(mode: mode)
+                let capture = MicrophoneCaptureController(permission: FakePermission(status: .authorized), driver: driver, monitor: testMonitor())
+                let handle = try await capture.start()
+                await capture.stop()
+                var frames: [PCMChunk] = []
+                do {
+                    for try await value in handle.recordingPCM { frames.append(value) }
+                    XCTFail("Failed tail must not finish the recording stream normally")
+                } catch { XCTAssertEqual((error as? CaptureError)?.code, mode.expectedFailure) }
+                XCTAssertEqual(frames.map(\.frameCount), [480])
+                XCTAssertEqual(frames.first?.samples, Array(repeating: 0.2, count: 480))
+                XCTAssertEqual(frames.first?.companionSamples, Array(repeating: 0.4, count: 480))
+                let events = await collect(handle.events)
+                XCTAssertEqual(events, [.terminalFailure(mode.expectedFailure!)])
+                let state = await capture.currentLifecycle()
+                XCTAssertEqual(state, .failed(mode.expectedFailure!))
+                XCTAssertEqual(driver.stopCount(), 1)
+            }
+        }
+    }
+
+    func testT32StopTailFailureRaceJoinsCleanupBeforeRestartAndRejectsOldCallbacks() async throws {
+        let driver = T32StopTailCaptureDriver(mode: .runtimeThenThrow, holdFlush: true, holdStop: true)
+        let capture = MicrophoneCaptureController(permission: FakePermission(status: .authorized), driver: driver, monitor: testMonitor())
+        let first = try await capture.start()
+        let oldCallback = driver.currentRuntimeCallback()
+        let stop = Task { await capture.stop() }
+        await driver.waitForFlush()
+        driver.emitRuntime(.activeDeviceDisconnected)
+        driver.emitRuntime(.runtimeFailure)
+        await capture.stop() // The first stop owns both the drain and cleanup.
+        await XCTAssertThrowsErrorAsync(try await capture.start()) {
+            XCTAssertEqual(($0 as? CaptureError)?.code, .alreadyRunning)
+        }
+        await driver.releaseFlush()
+        await driver.waitForStop()
+        await XCTAssertThrowsErrorAsync(try await capture.start()) {
+            XCTAssertEqual(($0 as? CaptureError)?.code, .alreadyRunning)
+        }
+        await driver.releaseStop()
+        await stop.value
+        let firstEvents = await collect(first.events)
+        XCTAssertEqual(firstEvents, [.terminalFailure(.activeDeviceDisconnected)])
+        XCTAssertEqual(driver.stopCount(), 1)
+
+        driver.setMode(.normal)
+        let second = try await capture.start()
+        oldCallback?(.runtimeFailure)
+        await capture.stop()
+        let secondEvents = await collect(second.events)
+        let frames = try await collect(second.recordingPCM)
+        XCTAssertEqual(secondEvents, [.stopped])
+        XCTAssertEqual(frames.map(\.generation), [second.generation])
+        XCTAssertEqual(frames.map(\.frameCount), [480])
+        XCTAssertEqual(driver.stopCount(), 2)
+        let state = await capture.currentLifecycle()
+        XCTAssertEqual(state, .idle)
+    }
+
+    func testT32NormalStopIgnoresRuntimeCallbacksAfterFinalIntakeBoundary() async throws {
+        let driver = T32StopTailCaptureDriver(mode: .normal)
+        let capture = MicrophoneCaptureController(permission: FakePermission(status: .authorized), driver: driver, monitor: testMonitor())
+        let handle = try await capture.start()
+        await capture.stop()
+        let events = await collect(handle.events)
+        let frames = try await collect(handle.recordingPCM)
+        XCTAssertEqual(events, [.stopped])
+        XCTAssertEqual(frames.map(\.frameCount), [480])
+        XCTAssertEqual(driver.stopCount(), 1)
+    }
+
     func testT24RepeatedPauseRemovesPCMAndWallGapsFromBothStreams() async throws {
         let driver = SyntheticCaptureDriver()
         let capture = MicrophoneCaptureController(permission: FakePermission(status: .authorized), driver: driver,
@@ -612,6 +688,83 @@ private actor ControlledGate {
         releaseContinuation?.resume()
         releaseContinuation = nil
     }
+}
+
+/// Shared with the coordinator regression: runtime failures occur synchronously
+/// before the final transition, while shutdown callbacks occur after it.
+final class T32StopTailCaptureDriver: MicrophoneCaptureDriving, @unchecked Sendable {
+    enum Mode: CaseIterable {
+        case normal, runtime, typedFlushError, unexpectedFlushError, runtimeThenThrow
+        var expectedFailure: CaptureErrorCode? {
+            switch self {
+            case .normal: nil
+            case .typedFlushError: .pcmCopyFailed
+            case .runtime, .unexpectedFlushError, .runtimeThenThrow: .runtimeFailure
+            }
+        }
+    }
+    private struct UnexpectedFlushFailure: Error {}
+    private let lock = NSLock()
+    private let flushGate: ControlledGate?
+    private let stopGate: ControlledGate?
+    private var mode: Mode
+    private var generation: UInt64 = 0
+    private var stops = 0
+    private var chunk: (@Sendable (PCMChunk) -> Void)?
+    private var runtime: (@Sendable (CaptureRuntimeEvent) -> Void)?
+    init(mode: Mode, holdFlush: Bool = false, holdStop: Bool = false) {
+        self.mode = mode
+        flushGate = holdFlush ? ControlledGate() : nil
+        stopGate = holdStop ? ControlledGate() : nil
+    }
+    func prepare(generation: UInt64, onChunk: @escaping @Sendable (PCMChunk) -> Void,
+                 onRuntimeEvent: @escaping @Sendable (CaptureRuntimeEvent) -> Void) async throws -> InputDeviceSnapshot {
+        lock.withLock { self.generation = generation; chunk = onChunk; runtime = onRuntimeEvent }
+        return .init(identity: "stop-tail", displayName: "Synthetic separated input")
+    }
+    func start() async throws {
+        let (capturedGeneration, callback): (UInt64, (@Sendable (PCMChunk) -> Void)?) = lock.withLock {
+            (self.generation, self.chunk)
+        }
+        callback?(try .init(generation: capturedGeneration, sequence: 0, format: .init(sampleRate: 48_000, channelCount: 1),
+            frameCount: 480, sourceSampleTime: 0, samples: Array(repeating: 0.2, count: 480),
+            companionSamples: Array(repeating: 0.4, count: 480)))
+    }
+    func flushPendingInput(transition: @escaping @Sendable () throws -> Void) async throws {
+        await flushGate?.arriveAndWait()
+        let (capturedMode, callback): (Mode, (@Sendable (CaptureRuntimeEvent) -> Void)?) = lock.withLock {
+            (self.mode, self.runtime)
+        }
+        if capturedMode == .runtime || capturedMode == .runtimeThenThrow { callback?(.runtimeFailure) }
+        if capturedMode == .typedFlushError || capturedMode == .runtimeThenThrow { throw CaptureError(.pcmCopyFailed) }
+        if capturedMode == .unexpectedFlushError { throw UnexpectedFlushFailure() }
+        try transition()
+        callback?(.engineConfigurationChanged) // A deliberate shutdown callback.
+    }
+    func stop() async {
+        let callback = lock.withLock { stops += 1; return runtime }
+        callback?(.inputRouteChanged)
+        await stopGate?.arriveAndWait()
+        lock.withLock { chunk = nil; runtime = nil }
+    }
+    func setMode(_ value: Mode) { lock.withLock { mode = value } }
+    func stopCount() -> Int { lock.withLock { stops } }
+    func currentRuntimeCallback() -> (@Sendable (CaptureRuntimeEvent) -> Void)? { lock.withLock { runtime } }
+    func emitRuntime(_ event: CaptureRuntimeEvent) { currentRuntimeCallback()?(event) }
+    func waitForFlush() async { await flushGate?.waitForArrival() }
+    func releaseFlush() async { await flushGate?.release() }
+    func waitForStop() async { await stopGate?.waitForArrival() }
+    func releaseStop() async { await stopGate?.release() }
+}
+
+struct T32StopTailCaptureAdapter: MicrophoneCapturing {
+    let controller: MicrophoneCaptureController
+    func configure(_ inputs: RecordingInputConfiguration) async throws { try inputs.validate() }
+    func currentLifecycle() async -> CaptureLifecycle { await controller.currentLifecycle() }
+    func start() async throws -> CaptureHandle { try await controller.start() }
+    func stop() async { await controller.stop() }
+    func pause() async throws -> CapturePauseBoundary { try await controller.pause() }
+    func resume() async throws { try await controller.resume() }
 }
 
 private final class ManualClock: MonotonicClock, @unchecked Sendable {

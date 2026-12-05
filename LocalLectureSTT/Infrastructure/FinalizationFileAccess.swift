@@ -256,18 +256,20 @@ final class FinalizationMediaFiles: @unchecked Sendable {
 
     init(source: FinalizationFileAccess, destination: FinalizationFileAccess,
          expectedSource: FinalizationFileEvidence? = nil,
-         destinationPath: String = FinalizationFileAccess.staging) throws {
-        guard let evidence = try expectedSource ?? source.identity(FinalizationFileAccess.source),
-              evidence.relativePath == FinalizationFileAccess.source else {
+         destinationPath: String = FinalizationFileAccess.staging,
+         sourcePath: String = FinalizationFileAccess.source) throws {
+        let allowedSources = [FinalizationFileAccess.source] + RecordingAudioSource.allCases.map { "recovery/" + $0.recoveryName }
+        guard allowedSources.contains(sourcePath), let evidence = try expectedSource ?? source.identity(sourcePath),
+              evidence.relativePath == sourcePath else {
             throw AudioFinalizationCode.sourceMissing
         }
-        let (parent, name) = try source.parent(FinalizationFileAccess.source)
+        let (parent, name) = try source.parent(sourcePath)
         let (destinationFD, destinationName) = try destination.parent(destinationPath)
         let fd = openat(parent, name, O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw AudioFinalizationCode.sourceUnreadable }
         let inputURL: URL, outputURL: URL
         do {
-            inputURL = try source.url(FinalizationFileAccess.source)
+            inputURL = try source.url(sourcePath)
             outputURL = try destination.url(destinationPath)
             try source.verify(evidence)
             var opened = stat()

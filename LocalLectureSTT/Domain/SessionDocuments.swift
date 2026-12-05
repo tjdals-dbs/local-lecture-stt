@@ -208,6 +208,10 @@ struct TranscriptReplacement: Codable, Sendable, Equatable {
     let model: STTModelConfiguration
     let languageMode: LanguageMode
     let appliedAt: Date
+    var audioSource: RecordingAudioSource? = nil
+    /// Exact replacement IDs distinguish untouched overlapping rows and zero-ms
+    /// endpoints. Older records without IDs are handled conservatively by range.
+    var segmentIDs: [TranscriptSegmentID]? = nil
     var backupName: String { "transcript-before-\(runID.uuidString.lowercased()).json" }
 }
 
@@ -216,6 +220,27 @@ struct TranscriptDocument: Codable, Sendable, Equatable {
     let sessionId: SessionID
     let segments: [TranscriptSegment]
     let replacements: [TranscriptReplacement]?
+
+    func usesRecordingSource(for segment: TranscriptSegment, recordingSource: RecordingAudioSource) -> Bool {
+        guard segments.contains(where: { $0.id == segment.id }) else { return false }
+        for replacement in (replacements ?? []).reversed() {
+            if let ids = replacement.segmentIDs {
+                guard ids.contains(segment.id) else { continue }
+            } else if let range = replacement.range {
+                let start = segment.startMs.rawValue, end = segment.endMs.rawValue
+                // Old records do not say whether an end-point row was explicitly
+                // selected or was untouched by the half-open time selection. It
+                // may also be a new zero-ms result. Neither this replacement nor
+                // an older one can establish its input source without exact IDs.
+                if start == end && start == range.end { return false }
+                let touches = start == end ? range.start <= start && start <= range.end
+                    : start < range.end && end > range.start
+                guard touches else { continue }
+            }
+            return replacement.audioSource == nil || replacement.audioSource == recordingSource
+        }
+        return true
+    }
 
     init(schemaVersion: SchemaVersion = .current, sessionId: SessionID, segments: [TranscriptSegment],
          replacements: [TranscriptReplacement]? = nil) throws {

@@ -532,6 +532,17 @@ extension ModelDownloadTests {
                 let (_, task) = try probe.get(); task.cancel(); server.releaseBody(); _ = await transfer.value; await adapter.close(); XCTFail("HTTP/delegate handshake missing"); continue
             }
             let (session, task) = try probe.get()
+            // The server having sent a prefix does not mean URLSession has
+            // published response yet. Inject the receipt only after the native
+            // callback's real precondition, otherwise this test races into
+            // redirectRejected with a nil response under unrelated test load.
+            let responseReady = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
+                (object as? URLSessionTask)?.response is HTTPURLResponse
+            }, object: task)
+            guard await XCTWaiter.fulfillment(of: [responseReady], timeout: 10) == .completed else {
+                task.cancel(); server.releaseBody(); _ = await transfer.value; await adapter.close()
+                XCTFail("HTTP response was not published"); continue
+            }
             // Deliberately coalescible and out-of-order callbacks exercise the
             // production delegate's bounded progress owner, not timing quotas.
             for value in stride(from: 0, through: bytes.count, by: 257) {

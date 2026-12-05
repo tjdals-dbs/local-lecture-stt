@@ -94,6 +94,14 @@ struct FinalizationFileEvidence: Codable, Sendable, Equatable {
     let sha256: String
 }
 
+/// Evidence of the extra inputs, including an absent legacy manifest. It travels
+/// with primary audio evidence through speech settlement and transcript commit.
+struct SessionAudioTracksEvidence: Codable, Sendable, Equatable {
+    let location: SessionLocation
+    let files: [FinalizationFileEvidence]
+    let absentPaths: [String]
+}
+
 struct AudioFinalizationResult: Codable, Sendable, Equatable {
     let location: SessionLocation
     let phase: AudioFinalizationPhase
@@ -109,6 +117,7 @@ struct AudioFinalizationResult: Codable, Sendable, Equatable {
     let presentPaths: [String]
     let recoveryWasRemoved: Bool
     var transcriptFailure: TranscriptFailure? = nil
+    var audioTracksEvidence: SessionAudioTracksEvidence? = nil
 
     var canRetry: Bool { failure != nil }
     var permitsEssentialQuitAfterTranscriptFailure: Bool {

@@ -14,6 +14,15 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     @Published var vocabulary = ""
     @Published var decodingStrategy: SpeechDecodingStrategy = .accuracy
     @Published var retranscriptionLanguage: LanguageMode = .korean
+    @Published private(set) var playbackSource: RecordingAudioSource = .microphone
+    @Published var retranscriptionSource: RecordingAudioSource = .microphone
+    var audioSources: [RecordingAudioSource] { document?.audioTracks?.configuration.mode.sources ?? [.microphone] }
+    func selectPlaybackSource(_ source: RecordingAudioSource) async {
+        guard !busy, audioSources.contains(source) else { return }
+        await perform(preservingAttention: true) {
+            await self.player.close(); self.playback = .init(); self.playbackSource = source
+        }
+    }
     @Published var selectedRunID: UUID? { didSet { if selectedRunID != nil { selectedBackupID = nil } } }
     @Published var selectedBackupID: UUID? { didSet { if selectedBackupID != nil { selectedRunID = nil } } }
     @Published private(set) var backups: [TranscriptBackup] = []
@@ -41,8 +50,18 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         models?.inventoryIsCurrent == true && models?.busy == false && models?.recordingLocked == false
     }
     var showsSpeakers: Bool { selectedRunID == nil && selectedBackupID == nil && speakerAnalysis != nil }
+    var speakerRecordingSource: RecordingAudioSource? {
+        guard let document, !document.issues.contains(where: { $0.artifact == SessionAudioTracks.path }) else { return nil }
+        // Only an absent legacy sidecar has the microphone default. A damaged
+        // sidecar leaves the original input unknown, even while text is readable.
+        return document.audioTracks?.configuration.transcriptionSource ?? .microphone
+    }
+    func speakerSourceMatches(_ segment: TranscriptSegment) -> Bool {
+        guard let source = speakerRecordingSource else { return false }
+        return document?.transcript?.usesRecordingSource(for: segment, recordingSource: source) == true
+    }
     func speakerLabel(_ segment: TranscriptSegment) -> String {
-        guard let analysis = speakerAnalysis else { return "미확인" }
+        guard speakerSourceMatches(segment), let analysis = speakerAnalysis else { return "미확인" }
         switch analysis.label(for: segment) {
         case .speaker(let id): return analysis.speakers.first { $0.id == id }?.name ?? "미확인"
         case .multiple: return "여러 화자"
@@ -180,6 +199,8 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             self.rangeEnd = String(Double(self.document?.metadata?.activeDurationMs.rawValue ?? 0) / 1000)
             self.vocabulary = self.document?.metadata?.modelSettings?.inference.quality.vocabulary ?? ""
             self.retranscriptionLanguage = self.document?.metadata?.languageMode ?? .korean
+            self.playbackSource = self.document?.audioTracks?.configuration.transcriptionSource ?? .microphone
+            self.retranscriptionSource = self.playbackSource
             try await self.readRuns(location)
             for value in self.document?.issues ?? [] {
                 self.diagnostics.issue(UserIssues.artifact(value), source: .sessionDetail, sessionID: location.sessionID)
@@ -246,14 +267,14 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         guard !busy, !quiescing, let location else { return }
         if playback.phase == .playing { player.pause(); return }
         await perform {
-            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location) }
+            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location, source: self.playbackSource) }
             try await self.player.play()
         }
     }
     func seek(_ milliseconds: Int64) async {
         guard let location else { return }
         await perform {
-            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location) }
+            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location, source: self.playbackSource) }
             try await self.player.seek(to: milliseconds)
         }
     }
@@ -271,7 +292,7 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
         guard !hasDraft, let location, bookmarks?.entries.contains(entry) == true,
               entry.positionMs <= document?.metadata?.activeDurationMs.rawValue ?? -1 else { return }
         await perform {
-            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location) }
+            if [.idle, .failed].contains(self.playback.phase) { try await self.player.open(location, source: self.playbackSource) }
             try await self.player.seek(to: entry.playbackStartMs)
             try await self.player.play()
         }
@@ -335,6 +356,10 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
     func cancelDiarization() { if diarizing { operation?.cancel() } }
     func changeSpeaker(_ edit: SpeakerAnalysisEdit) async {
         guard canEdit, let location, let expected = speakerAnalysis, let diarizer else { return }
+        switch edit {
+        case .assign(let segment, _), .automatic(let segment): guard speakerSourceMatches(segment) else { return }
+        case .rename: break
+        }
         await perform {
             await self.player.close(); self.playback = .init()
             _ = try await diarizer.edit(at: location, expected: expected, change: edit)
@@ -355,7 +380,8 @@ final class SessionDetailViewModel: ObservableObject, LifecycleAuxiliaryWorking 
             await self.player.close(); self.playback = .init()
             try Task.checkCancellation()
             let model = try makeModel(descriptor).withQuality(.init(strategy: strategy, vocabulary: vocabulary))
-            let result = try await retranscriber.run(at: location, model: model, language: language, selection: selection) { [weak self] value in
+            let result = try await retranscriber.run(at: location, model: model, language: language, selection: selection,
+                audioSource: self.document?.audioTracks == nil ? nil : self.retranscriptionSource) { [weak self] value in
                 await self?.showProgress(value)
             }
             try await self.readRuns(location)

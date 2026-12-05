@@ -24,6 +24,27 @@ struct RecordingSessionViewActions: Sendable, Equatable {
 
 @MainActor
 final class RecordingSessionViewModel: ObservableObject {
+    @Published var inputMode: RecordingInputMode = .microphone {
+        didSet { transcriptionSource = inputMode == .microphone ? .microphone : .systemAudio }
+    }
+    @Published var transcriptionSource: RecordingAudioSource = .microphone
+    @Published var selectedAudioApplication: Int32? = nil
+    @Published private(set) var audioApplications: [SystemAudioApplication] = []
+    @Published private(set) var loadingAudioApplications = false
+    @Published private(set) var audioSourceError: String?
+    private let audioSources: (any SystemAudioSourceListing)?
+    var hasAudioSourceSelection: Bool { audioSources != nil }
+    var inputs: RecordingInputConfiguration? {
+        let app = inputMode == .microphone ? nil : audioApplications.first { $0.id == selectedAudioApplication }
+        if inputMode != .microphone, selectedAudioApplication != nil, app == nil { return nil }
+        return .init(mode: inputMode, application: app, transcriptionSource: transcriptionSource)
+    }
+    func refreshAudioApplications() async {
+        guard actions.canEditConfiguration, !loadingAudioApplications, let audioSources else { return }
+        loadingAudioApplications = true; defer { loadingAudioApplications = false }
+        do { audioApplications = try await audioSources.applications(); audioSourceError = nil }
+        catch { audioSourceError = "시스템 오디오 권한 또는 실행 중인 앱을 확인한 뒤 다시 시도하세요." }
+    }
     @Published var vocabulary = ""
     @Published var decodingStrategy: SpeechDecodingStrategy = .standard
     var quality: SpeechQualityPreferences? { try? .init(strategy: decodingStrategy, vocabulary: vocabulary) }
@@ -58,12 +79,14 @@ final class RecordingSessionViewModel: ObservableObject {
         models: ModelManagementViewModel? = nil,
         microphonePreview: MicrophonePreviewViewModel? = nil,
         bookmarks: BookmarkViewModel? = nil,
+        audioSources: (any SystemAudioSourceListing)? = nil,
         timeZone: @escaping @MainActor @Sendable () -> TimeZone = { .current }
     ) {
         self.modelName = modelName
         self.models = models
         self.microphonePreview = microphonePreview
         self.bookmarks = bookmarks
+        self.audioSources = audioSources
         self.coordinator = coordinator
         self.finalization = finalization
         self.sessionActivity = sessionActivity
@@ -148,7 +171,7 @@ final class RecordingSessionViewModel: ObservableObject {
     }
 
     func startRecording() async {
-        guard actions.canStart else { return }
+        guard actions.canStart, let inputs else { return }
         let descriptor = models?.selectedDescriptor
         startInFlight = true
         models?.recordingLocked = true
@@ -157,7 +180,7 @@ final class RecordingSessionViewModel: ObservableObject {
                 title: title,
                 languageMode: languageMode,
                 timeZone: timeZone(),
-                modelDescriptor: descriptor, quality: quality ?? .standard
+                modelDescriptor: descriptor, quality: quality ?? .standard, inputs: inputs
             ))
         } catch {
             snapshot = await coordinator.currentSnapshot()
@@ -251,7 +274,7 @@ final class RecordingSessionViewModel: ObservableObject {
     var actions: RecordingSessionViewActions {
         RecordingSessionViewActions(
             canEditConfiguration: !startInFlight && snapshot.canStart && !hasBookmarkWork,
-            canStart: !startInFlight && snapshot.canStart && !hasBookmarkWork && (models?.readyToRecord ?? true) && quality != nil,
+            canStart: !startInFlight && snapshot.canStart && !hasBookmarkWork && (models?.readyToRecord ?? true) && quality != nil && inputs != nil && !loadingAudioApplications,
             canStop: snapshot.canStop,
             canReset: snapshot.canReset && !hasBookmarkWork,
             canPause: snapshot.canPause,
