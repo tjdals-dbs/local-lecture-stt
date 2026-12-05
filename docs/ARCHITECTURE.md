@@ -359,9 +359,9 @@ An explicit 30-second microphone input check uses the existing capture permissio
 
 ## T22 active recording and live transcript
 
-`RecordingSessionViewModel` projects each actor snapshot into `LiveTranscriptPresentation`. The T19 coordinator publishes append-only, journal-synced finals within one session. Presentation consumes only the newly appended suffix, without comparing, sorting, merging or retiming existing segments. Finals are stored in observable pages of at most 64 rows; only the last page and newly created pages publish changes. A new session (or a shorter replacement snapshot) resets presentation. Partial text and STT notices have separate observables. Identity-equatable SwiftUI subtrees isolate transcript content from parent meter/time updates; an outer lazy stack realizes bounded pages, and stable segment IDs preserve row identity.
+`RecordingSessionViewModel` projects each actor snapshot into `LiveTranscriptPresentation`. The T19 coordinator publishes append-only, journal-synced finals within one session. Presentation consumes only the newly appended suffix, without comparing, sorting, merging or retiming existing segments. Finals are stored in observable pages of at most 64 rows; only the last page and newly created pages publish changes. A new session (or a shorter replacement snapshot) resets presentation. Partial text and STT notices have separate observables. Identity-equatable SwiftUI subtrees isolate transcript content from parent meter/time updates; stable segment IDs preserve row identity. T30 measures page heights directly to prevent blank lazy-page viewports; see the layout section below.
 
-Scroll following starts enabled. User scroll phases suspend it; it resumes only when the user ends at the bottom or presses “최신 내용으로”. Content growth does not alter this decision. Coalesced, unanimated jumps recheck user intent after yielding for layout, preventing an already queued update from overriding a new user scroll. macOS 15 native scroll-phase/geometry APIs keep the deployment target unchanged. Transcript text is selectable but has no edit binding. Recording stop stays outside the transcript scroll area and depends only on recorder availability. STT failure, no-input, delay and journal warnings remain nonmodal.
+Scroll following starts enabled. User scroll phases suspend it; it resumes only when the user ends at the bottom or presses “최신 내용으로”. Content growth does not alter this decision. T30 replaces coalesced pre-layout jumps with native size-change anchoring; only the explicit Latest action invokes an unanimated jump. macOS 15 native scroll-phase/geometry APIs keep the deployment target unchanged. Transcript text is selectable but has no edit binding. Recording stop stays outside the transcript scroll area and depends only on recorder availability. STT failure, no-input, delay and journal warnings remain nonmodal.
 
 All finalization snapshots remain visible in a bounded scrolling area. The sidebar summary opens background progress even when the root needs reauthorization. Rows use the coordinator's unique job generation rather than session ID, since one session can have separate resume and verification jobs. Retry preserves both location and operation; a read-only canonical verification cannot turn into a mutating resume. The UI owns no capture, inference, journal or finalization lifecycle work. T23 adds playback/editing; recording pause/resume remain T24.
 
@@ -496,6 +496,28 @@ model-management catalog includes both STT and speaker payloads, with separate
 selection filters. Session model-reference discovery includes all speaker-analysis
 versions and warns on unreadable files. [Acceptance](T29_ACCEPTANCE.md).
 
+## T30 stable live transcript layout
+
+The T22 page/partial/notice observation boundaries remain unchanged. An ordinary
+VStack measures all page heights instead of relying on lazy page estimates:
+synthetic long/short partial replacements reproduced a fully blank lazy viewport
+even when its reported scroll position was at the bottom. Earlier page content
+is still immutable and only the final bounded page publishes appends, but eager
+view materialization uses more resources than lazy pages; the 10,000-row native
+regression and deferred T27 physical performance checks cover different aspects.
+The live scroll view uses the macOS 15 size-change anchor to follow the measured bottom;
+partial/final publications no longer enqueue pre-layout `scrollTo` tasks. User
+scroll phases still suspend following until reaching the bottom or pressing
+Latest. The explicit Latest action is unanimated; its button always occupies
+the same header space. Short transcripts align at the top.
+
+`SpeechStatusSummary` selects a compact status while `SpeechStatusBar` reserves
+48 points in both healthy and failed states. Full cause/action notices and
+recovery ranges use a separately scrolling popover, so they cannot compress the
+transcript viewport. No storage/inference contract or persisted data changes.
+Actual hosting-window geometry and wheel input are covered in
+`ActiveRecordingUITests`; [acceptance and manual checks](T30_ACCEPTANCE.md).
+
 ## T32 system audio and separate input tracks
 
 - `RecordingInputConfiguration` pins microphone/system/both, optional application PID + bundle identity, and exactly one STT source before capture starts. `SelectableAudioCapture` retains the existing microphone route; system modes use `ScreenCaptureAudioDriver`. Only Infrastructure imports ScreenCaptureKit. Whole-system capture excludes this process; application capture is not browser-tab capture.
@@ -519,4 +541,4 @@ Two `BookmarkViewModel` instances (live/detail) share one store and are register
 
 Idle bookmark quiescence is a no-op. Active work keeps its existing lease through settlement; failure is an outcome of that admitted operation and never creates another admission, whether it happens before sleep, while an earlier auxiliary owner is settling, or after bookmark quiescence begins. Failure/pending state is set before the operation releases its lease; pending drafts keep the lease, and attention blocks automatic quit even for a failed read without a draft. This lets an already-admitted sleep interruption secure audio despite bookmark persistence failure. New user work still acquires an invalidating admission and rejects an older quit request. Unresolved drafts prevent explicit quit; a read error alone still permits explicit safe quit. The lifecycle coordinator and recorder generation guards are unchanged.
 
-`BookmarkControls` is a fixed 32-point toolbar. Only explicit user action opens the fixed-size list/editor popover; count/save/error text does not resize the transcript layout. The shortcut is a SwiftUI window-local command, with no global event monitor. T30 layout changes remain a separate candidate and are not included by this task.
+`BookmarkControls` is a fixed 32-point toolbar. Only explicit user action opens the fixed-size list/editor popover; count/save/error text does not resize the transcript layout. The shortcut is a SwiftUI window-local command, with no global event monitor. T30 independently stabilizes the live transcript within the same parent recording screen; its fixed status area coexists with this toolbar.

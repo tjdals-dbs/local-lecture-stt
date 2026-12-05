@@ -106,6 +106,180 @@ final class ActiveRecordingUITests: XCTestCase {
         XCTAssertTrue(following.shouldScroll)
     }
 
+    func testT30NoticesDoNotResizeOrHideTranscriptViewport() async throws {
+        let presentation = LiveTranscriptPresentation(), session = SessionID()
+        var speech = LiveSTTSnapshot(phase: .listening, finals: try (0..<130).map(segment))
+        presentation.update(sessionID: session, speech: speech)
+        let host = NSHostingView(rootView: LiveTranscriptView(presentation: presentation)
+            .background(Color.white).preferredColorScheme(.light))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 350),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        await settleLayout(host)
+        let scroll = try XCTUnwrap(scrollViews(in: host).first)
+        let before = scroll.convert(scroll.bounds, to: host)
+        XCTAssertGreaterThan(before.height, 100)
+        for phase in [LiveSTTPhase.recovering, .failed, .listening] {
+            speech.phase = phase
+            speech.failure = phase == .failed ? .inferenceFailed : nil
+            speech.storageWarning = phase == .failed ? "journalAppendFailed" : nil
+            speech.degraded = phase == .failed; speech.pendingFinals = 4
+            speech.inputDiscontinuities = phase == .failed ? 2 : 0
+            speech.recovery = phase == .failed ? .init(pending: 1, unresolved: 1, recovered: 2,
+                pendingRanges: [try .init(0, 1000)], unresolvedRanges: [try .init(2000, 3000)]) : nil
+            presentation.update(sessionID: session, speech: speech)
+            await settleLayout(host)
+            let frame = scroll.convert(scroll.bounds, to: host)
+            XCTAssertEqual(frame.minY, before.minY, accuracy: 1, "status must not move the transcript")
+            XCTAssertEqual(frame.height, before.height, accuracy: 1, "status must not compress the transcript")
+            XCTAssertGreaterThan(frame.height, 100)
+            if phase == .failed { try attachLayout(host, name: "T30 combined STT warnings") }
+        }
+    }
+
+    func testT30LongTranscriptKeepsLatestVisibleAcrossPartialGrowthAndCommit() async throws {
+        let presentation = LiveTranscriptPresentation(), session = SessionID()
+        var speech = LiveSTTSnapshot(phase: .listening)
+        speech.finals = try (0..<180).map { index in
+            var row = try segment(index)
+            row.text = String(repeating: "\(index)번 긴 한국어 강의 문장과 English technical term. ", count: index % 6 + 1)
+            return row
+        }
+        presentation.update(sessionID: session, speech: speech)
+        let host = NSHostingView(rootView: LiveTranscriptView(presentation: presentation)
+            .background(Color.white).preferredColorScheme(.light))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        await settleLayout(host)
+        let scroll = try XCTUnwrap(scrollViews(in: host).first)
+        for index in 0..<8 {
+            speech.partial = index.isMultiple(of: 2) ? String(repeating: "길어지는 실시간 임시 전사입니다. ", count: 35) : "짧은 임시 전사"
+            presentation.update(sessionID: session, speech: speech)
+            await settleLayout(host)
+            let document = try XCTUnwrap(scroll.documentView)
+            XCTAssertGreaterThan(scroll.documentVisibleRect.height, 100)
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 3, "latest must remain visible after layout")
+            try assertRenderedTranscript(host, scroll: scroll)
+            speech.finals.append(try segment(180 + index)); speech.partial = nil
+            presentation.update(sessionID: session, speech: speech)
+            await settleLayout(host)
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, document.bounds.maxY, accuracy: 3, "partial-to-final must not jump into empty content")
+            try assertRenderedTranscript(host, scroll: scroll)
+        }
+        XCTAssertEqual(presentation.pages.flatMap(\.segments), speech.finals)
+        try attachLayout(host, name: "T30 long transcript latest content")
+    }
+
+    func testT30StatusSummaryRetainsFailureAndRecoveryInformation() throws {
+        var state = SpeechNoticeState(phase: .failed, failure: .inferenceFailed, storageWarning: "write",
+            degraded: true, pendingFinals: 4, inputDiscontinuities: 2,
+            recovery: .init(pending: 2, unresolved: 1, recovered: 0))
+        let warning = SpeechStatusSummary(state)
+        XCTAssertTrue(warning.needsAttention)
+        XCTAssertEqual(warning.title, UserIssue(code: .transcriptStorage).title)
+        XCTAssertTrue(warning.detail.contains("복구 대기 2구간")); XCTAssertTrue(warning.detail.contains("미복구 1구간"))
+        state.storageWarning = nil
+        XCTAssertEqual(SpeechStatusSummary(state).title, UserIssues.speech(.inferenceFailed).title)
+        XCTAssertFalse(SpeechStatusSummary(.init(phase: .listening)).needsAttention)
+    }
+
+    func testT30LargeHistoryRemainsVisibleAcrossPageBoundaryAndResize() async throws {
+        let presentation = LiveTranscriptPresentation(), session = SessionID()
+        var speech = LiveSTTSnapshot(phase: .listening, finals: try (0..<10_047).map(segment))
+        presentation.update(sessionID: session, speech: speech)
+        let host = NSHostingView(rootView: LiveTranscriptView(presentation: presentation)
+            .background(Color.white).preferredColorScheme(.light))
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 500, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        await settleLayout(host)
+        let scroll = try XCTUnwrap(scrollViews(in: host).first)
+        for index in 10_047..<10_050 {
+            speech.finals.append(try segment(index))
+            speech.partial = String(repeating: "최근 임시 전사입니다. ", count: 20)
+            presentation.update(sessionID: session, speech: speech)
+            await settleLayout(host)
+            XCTAssertEqual(scroll.documentVisibleRect.maxY, try XCTUnwrap(scroll.documentView).bounds.maxY, accuracy: 3)
+            try assertRenderedTranscript(host, scroll: scroll)
+        }
+        window.setContentSize(.init(width: 650, height: 500))
+        await settleLayout(host)
+        XCTAssertEqual(scroll.documentVisibleRect.maxY, try XCTUnwrap(scroll.documentView).bounds.maxY, accuracy: 3)
+        try assertRenderedTranscript(host, scroll: scroll)
+        XCTAssertEqual(presentation.pages.flatMap(\.segments), speech.finals)
+    }
+
+    func testT30MouseWheelReadingPositionSurvivesNewTranscription() async throws {
+        let presentation = LiveTranscriptPresentation(), session = SessionID()
+        var speech = LiveSTTSnapshot(phase: .listening, finals: try (0..<200).map(segment))
+        presentation.update(sessionID: session, speech: speech)
+        let host = NSHostingView(rootView: LiveTranscriptView(presentation: presentation)
+            .background(Color.white).preferredColorScheme(.light))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 420),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        await settleLayout(host)
+        let scroll = try XCTUnwrap(scrollViews(in: host).first)
+        let bottom = scroll.documentVisibleRect.minY
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
+                                      wheel1: 500, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        await settleLayout(host)
+        let reading = scroll.documentVisibleRect.minY
+        XCTAssertLessThan(reading, bottom - 100, "the test must actually scroll away from the latest content")
+        for index in 0..<3 {
+            speech.finals.append(try segment(200 + index))
+            speech.partial = String(repeating: "읽는 위치를 유지해야 합니다. ", count: 30)
+            presentation.update(sessionID: session, speech: speech)
+            await settleLayout(host)
+            XCTAssertEqual(scroll.documentVisibleRect.minY, reading, accuracy: 3)
+        }
+    }
+
+    private func settleLayout(_ host: NSView) async {
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+    }
+    private func assertRenderedTranscript(_ host: NSView, scroll: NSScrollView,
+                                          file: StaticString = #filePath, line: UInt = #line) throws {
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let frame = scroll.convert(scroll.bounds, to: host).insetBy(dx: 24, dy: 8)
+        let scaleX = CGFloat(bitmap.pixelsWide) / host.bounds.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / host.bounds.height
+        let top = host.isFlipped ? frame.minY : host.bounds.height - frame.maxY
+        var ink = 0
+        // Exclude header/status, scrollbars and edges. An estimated content extent
+        // can be correct while the actual transcript viewport is entirely blank.
+        for y in stride(from: Int(top * scaleY), to: Int((top + frame.height) * scaleY), by: 3) {
+            for x in stride(from: Int(frame.minX * scaleX), to: Int(frame.maxX * scaleX), by: 3) {
+                if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                   color.alphaComponent > 0.9, max(color.redComponent, color.greenComponent, color.blueComponent) < 0.75 {
+                    ink += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(ink, 40, "transcript text must be drawn inside the viewport", file: file, line: line)
+    }
+    private func attachLayout(_ host: NSView, name: String) throws {
+        let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        let attachment = XCTAttachment(data: try XCTUnwrap(image.representation(using: .png, properties: [:])),
+                                       uniformTypeIdentifier: "public.png")
+        attachment.name = name; attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap { scrollViews(in: $0) }
+    }
+
     func testNoticesDoNotInvalidateFinalOrPartialContent() throws {
         let presentation = LiveTranscriptPresentation(); let session = SessionID()
         var speech = LiveSTTSnapshot(phase: .listening, finals: [try segment(0)], partial: "임시")

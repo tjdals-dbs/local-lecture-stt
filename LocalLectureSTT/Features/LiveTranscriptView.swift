@@ -4,7 +4,6 @@ import SwiftUI
 struct LiveTranscriptView: View, Equatable {
     let presentation: LiveTranscriptPresentation
     @State private var following = TranscriptScrollFollowing()
-    @State private var scrollRequest = 0
     private static let bottomID = "transcript-bottom"
 
     nonisolated private let identity: ObjectIdentifier
@@ -15,32 +14,41 @@ struct LiveTranscriptView: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.identity == rhs.identity }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("실시간 전사").font(.headline)
-                Text("읽기 전용").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if !following.followsLatest {
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("실시간 전사").font(.headline)
+                    Text("읽기 전용").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
                     Button("최신 내용으로") {
                         following.showLatest()
-                        scrollRequest += 1
-                    }.accessibilityIdentifier("transcript-follow-latest")
+                        var transaction = Transaction(animation: nil)
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                    }.disabled(following.followsLatest && !following.userScrolling)
+                        .accessibilityIdentifier("transcript-follow-latest")
                 }
-            }
-            SpeechNoticesView(presentation: presentation.notices).equatable()
-            ScrollViewReader { proxy in
+                SpeechStatusBar(presentation: presentation.notices).equatable()
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
+                    // Pages retain independent observation, but their real heights
+                    // must participate in scrolling. Lazy page estimates can leave
+                    // the bottom viewport blank after partial/final replacements.
+                    VStack(alignment: .leading, spacing: 12) {
                         TranscriptPagesView(presentation: presentation).equatable()
                         PartialTranscriptView(presentation: presentation.partial).equatable()
                         Color.clear.frame(height: 1).id(Self.bottomID)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
                 }
+                // Follow measured size changes, rather than repeatedly jumping to
+                // an estimated lazy-page position before its new layout is ready.
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(following.shouldScroll ? .bottom : nil, for: .sizeChanges)
+                .defaultScrollAnchor(.top, for: .alignment)
                 .accessibilityIdentifier("transcript-scroll")
                 .onScrollPhaseChange { _, phase, context in
                     switch phase {
                     case .tracking, .interacting, .decelerating, .animating:
-                        // Our automatic jumps are unanimated. Animated keyboard /
+                        // Our explicit Latest jump is unanimated. Animated keyboard /
                         // accessibility scrolling is user intent as well.
                         following.userBeganScrolling()
                     case .idle where following.userScrolling:
@@ -50,20 +58,13 @@ struct LiveTranscriptView: View, Equatable {
                     default: break
                     }
                 }
-                .task(id: scrollRequest) {
-                    // Coalesce updates and let new rows/partial text enter the layout.
-                    await Task.yield()
-                    guard !Task.isCancelled, following.shouldScroll else { return }
-                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                }
             }
+            .onReceive(presentation.contentChanges) { change in
+                if case .reset = change { following.reset() }
+            }
+            .frame(minHeight: 120, maxHeight: .infinity)
+            .accessibilityIdentifier("live-transcript")
         }
-        .onReceive(presentation.contentChanges) { change in
-            if case .reset = change { following.reset() }
-            if following.shouldScroll { scrollRequest += 1 }
-        }
-        .frame(minHeight: 120, maxHeight: .infinity)
-        .accessibilityIdentifier("live-transcript")
     }
 }
 
@@ -89,7 +90,7 @@ private struct TranscriptPageView: View, Equatable {
     }
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.identity == rhs.identity }
     var body: some View {
-        // The outer lazy stack realizes pages; only this bounded final page changes.
+        // Only the bounded final page publishes appended content changes.
         VStack(alignment: .leading, spacing: 12) {
             ForEach(page.segments, id: \.id) { segment in TranscriptSegmentRow(segment: segment).equatable() }
         }
@@ -132,6 +133,46 @@ private struct PartialTranscriptView: View, Equatable {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
             .accessibilityIdentifier("transcript-partial")
         }
+    }
+}
+
+/// A reserved status row keeps warning/recovery transitions out of transcript layout.
+/// The full cause/action and all ranges remain available without resizing the viewport.
+private struct SpeechStatusBar: View, Equatable {
+    @ObservedObject var presentation: SpeechNoticePresentation
+    @State private var showingDetails = false
+    nonisolated private let identity: ObjectIdentifier
+    init(presentation: SpeechNoticePresentation) {
+        self.presentation = presentation
+        identity = ObjectIdentifier(presentation)
+    }
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { lhs.identity == rhs.identity }
+    var body: some View {
+        let summary = SpeechStatusSummary(presentation.state)
+        HStack(spacing: 8) {
+            Image(systemName: summary.needsAttention ? "exclamationmark.triangle" : "waveform")
+                .foregroundStyle(summary.needsAttention ? Color.orange : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(summary.title).font(.caption.weight(.medium)).lineLimit(1)
+                Text(summary.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            Button("상태 자세히") { showingDetails = true }
+                .font(.caption).accessibilityIdentifier("transcript-status-details")
+                .popover(isPresented: $showingDetails) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(summary.title).font(.headline)
+                            Text(summary.detail)
+                            SpeechNoticesView(presentation: presentation).equatable()
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    }.frame(width: 380, height: 320)
+                }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 48)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .help(summary.title + "\n" + summary.detail)
+        .accessibilityIdentifier("transcript-status")
     }
 }
 
